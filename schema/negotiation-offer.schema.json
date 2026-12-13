@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oleenwang/x402-negotiation/main/schema/negotiation-offer.schema.json",
+  "title": "x402 NegotiationOffer envelope",
+  "description": "Body of a POST to extensions['negotiation'].info.offerEndpoint. Same envelope shape as the offer-receipt extension's signed artifacts (format / payload / signature).",
+  "type": "object",
+  "required": ["format", "payload", "signature"],
+  "properties": {
+    "format": { "enum": ["eip712", "jws"] },
+    "signature": { "type": "string", "minLength": 2 },
+    "payload": {
+      "type": "object",
+      "required": [
+        "version",
+        "resourceUrl",
+        "scheme",
+        "network",
+        "asset",
+        "payTo",
+        "buyer",
+        "calls",
+        "unitAmount",
+        "expiresAt",
+        "nonce"
+      ],
+      "properties": {
+        "version": { "type": "integer", "const": 1 },
+        "resourceUrl": { "type": "string", "format": "uri" },
+        "scheme": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "network": { "type": "string", "pattern": "^[a-z0-9-]+:[A-Za-z0-9]+$" },
+        "asset": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$|^native$" },
+        "payTo": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$|^[a-zA-Z_]+$" },
+        "buyer": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+        "calls": { "type": "integer", "minimum": 1 },
+        "unitAmount": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "Atomic units per call, as a decimal string."
+        },
+        "expiresAt": { "type": "integer", "minimum": 1 },
+        "nonce": { "type": "string", "pattern": "^0x[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
