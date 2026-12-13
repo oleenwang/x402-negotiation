@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oleenwang/x402-negotiation/main/schema/negotiation-extension.schema.json",
+  "title": "x402 negotiation extension — info",
+  "description": "The value of extensions['negotiation'].info in a v2 PaymentRequired document. Schema version 1.",
+  "type": "object",
+  "required": ["version", "offerEndpoint", "expiresIn"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "offerEndpoint": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://",
+      "description": "Absolute https URL that accepts POST of a signed NegotiationOffer."
+    },
+    "acceptIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Convenience pointer into accepts[]. Not authoritative; clients MUST field-match."
+    },
+    "min": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Hard floor for unitAmount in atomic units. MUST be a decimal string, never a JSON number."
+    },
+    "volumeTiers": {
+      "type": "array",
+      "description": "Unconditional price ladder, ascending by minCalls. An offer meeting a tier MUST be accepted.",
+      "items": {
+        "type": "object",
+        "required": ["minCalls", "unitAmount"],
+        "properties": {
+          "minCalls": { "type": "integer", "minimum": 1 },
+          "unitAmount": { "type": "string", "pattern": "^[0-9]+$" }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 32
+    },
+    "expiresIn": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400,
+      "description": "Seconds a decision or agreement remains valid, counted from issuance."
+    },
+    "formats": {
+      "type": "array",
+      "items": { "enum": ["eip712", "jws"] },
+      "uniqueItems": true,
+      "default": ["eip712"]
+    },
+    "maxCalls": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Upper bound on an offer's calls, to bound arithmetic and storage."
+    }
+  },
+  "additionalProperties": false
+}
