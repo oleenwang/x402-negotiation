@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oleenwang/x402-negotiation/main/schema/negotiation-decision.schema.json",
+  "title": "x402 negotiation decision",
+  "description": "200 response body from an offerEndpoint. All three business outcomes use HTTP 200; 4xx is reserved for malformed, unauthenticated or abusive requests.",
+  "type": "object",
+  "required": ["version", "decision", "reason", "buyer"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "decision": { "enum": ["ACCEPT", "COUNTER_OFFER", "REJECT"] },
+    "buyer": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+    "reason": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "accepted_at_tier",
+            "accepted_above_floor",
+            "below_floor",
+            "below_floor_for_volume",
+            "above_list_price",
+            "volume_below_minimum",
+            "volume_above_maximum",
+            "resource_not_negotiable"
+          ]
+        },
+        "message": { "type": "string" },
+        "details": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "agreement": {
+      "type": "object",
+      "required": ["agreementId", "resourceUrl", "buyer", "unitAmount", "calls", "validUntil", "binding"],
+      "properties": {
+        "agreementId": { "type": "string", "pattern": "^agr_[0-9A-Za-z]{16,64}$" },
+        "resourceUrl": { "type": "string", "format": "uri" },
+        "buyer": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+        "unitAmount": { "type": "string", "pattern": "^[0-9]+$" },
+        "calls": { "type": "integer", "minimum": 1 },
+        "callsRemaining": { "type": "integer", "minimum": 0 },
+        "validUntil": { "type": "integer", "minimum": 1 },
+        "binding": { "enum": ["requote", "ceiling"] }
+      },
+      "additionalProperties": false
+    },
+    "counter": {
+      "type": "object",
+      "required": ["unitAmount", "calls", "validUntil"],
+      "properties": {
+        "unitAmount": { "type": "string", "pattern": "^[0-9]+$" },
+        "calls": { "type": "integer", "minimum": 1 },
+        "validUntil": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "quotedOffer": {
+      "type": "object",
+      "description": "offer-receipt compatible signed offer for the agreed unit price.",
+      "required": ["format", "payload", "signature"],
+      "properties": {
+        "format": { "enum": ["eip712", "jws"] },
+        "signature": { "type": "string" },
+        "payload": {
+          "type": "object",
+          "required": ["version", "resourceUrl", "scheme", "network", "asset", "payTo", "amount"],
+          "properties": {
+            "version": { "type": "integer", "const": 1 },
+            "resourceUrl": { "type": "string" },
+            "scheme": { "type": "string" },
+            "network": { "type": "string" },
+            "asset": { "type": "string" },
+            "payTo": { "type": "string" },
+            "amount": { "type": "string" },
+            "validUntil": { "type": "integer" }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "decision": { "const": "ACCEPT" } }, "required": ["decision"] },
+      "then": { "required": ["agreement"] }
+    },
+    {
+      "if": { "properties": { "decision": { "const": "COUNTER_OFFER" } }, "required": ["decision"] },
+      "then": { "required": ["counter"] }
+    }
+  ]
+}
