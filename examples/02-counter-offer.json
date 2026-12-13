@@ -1,0 +1,37 @@
+{
+  "request": {
+    "format": "eip712",
+    "payload": {
+      "version": 1,
+      "resourceUrl": "https://api.example.com/v1/text/extract",
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      "buyer": "0x3408a38750be2C6Efff2f95103d534d30df2a6b7",
+      "calls": 5000,
+      "unitAmount": "8000",
+      "expiresAt": 1797179486,
+      "nonce": "0x93fa46bd70b006e9f6b9e7bd717a290627bc71c2caeafb0a4519e41e29dc8def"
+    },
+    "signature": "0x64a304322aa289801c1a80b1f060024857913a3c06af55d5dedbb76e70fa23506e4c7b18a3d2a28812ad4ea6eb07383a8a23e6f000c93fa9081cd229e726bedb1c"
+  },
+  "response": {
+    "version": 1,
+    "decision": "COUNTER_OFFER",
+    "buyer": "0x3408a38750be2C6Efff2f95103d534d30df2a6b7",
+    "reason": {
+      "code": "below_floor_for_volume",
+      "message": "8000 is below the 9000 price for 5000 calls",
+      "details": {
+        "tierPrice": "9000",
+        "tierBasis": "tier_1000"
+      }
+    },
+    "counter": {
+      "unitAmount": "8500",
+      "calls": 5000,
+      "validUntil": 1797179666
+    }
+  }
+}
