@@ -1,0 +1,53 @@
+{
+  "request": {
+    "format": "eip712",
+    "payload": {
+      "version": 1,
+      "resourceUrl": "https://api.example.com/v1/text/extract",
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+      "calls": 5000,
+      "unitAmount": "9000",
+      "expiresAt": 1797179486,
+      "nonce": "0x172cea862d8ba761cd87a802265d7641400927a5637b7f1f4d460797bdccbe3e"
+    },
+    "signature": "0x23368dc6b786df5cbb953bd8fdb13d7d4c1b60fa2975738eeebbc8766c1d28ae40b47e10cc29c8730c613215d16fe9c63b0d878b2817edb68e3e6bf4f58f06821c"
+  },
+  "response": {
+    "version": 1,
+    "decision": "ACCEPT",
+    "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+    "reason": {
+      "code": "accepted_at_tier",
+      "message": "9000 per call accepted for 5000 calls"
+    },
+    "agreement": {
+      "agreementId": "agr_lfAXu8JbT1hwBa1DgngLKBh",
+      "resourceUrl": "https://api.example.com/v1/text/extract",
+      "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+      "unitAmount": "9000",
+      "calls": 5000,
+      "callsRemaining": 5000,
+      "validUntil": 1797179666,
+      "binding": "requote"
+    },
+    "quotedOffer": {
+      "format": "eip712",
+      "acceptIndex": 0,
+      "payload": {
+        "version": 1,
+        "resourceUrl": "https://api.example.com/v1/text/extract",
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+        "amount": "9000",
+        "validUntil": 1797179666
+      },
+      "signature": "0xcf46833d5ef071c5e7be0a25cb8e55fc3a5fe493422f00d396db3cb767b30dce10e45721ce15795abcdefb51d0b81e0800801713494036e691124d2c3551236a1b"
+    }
+  }
+}
