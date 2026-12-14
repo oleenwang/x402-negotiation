@@ -8,30 +8,30 @@
       "network": "eip155:8453",
       "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
       "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
-      "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+      "buyer": "0xCc37F1Ed78dEBf7bF4E97BB35FD3b3f3E29E2b24",
       "calls": 5000,
       "unitAmount": "9000",
-      "expiresAt": 1797179486,
-      "nonce": "0x172cea862d8ba761cd87a802265d7641400927a5637b7f1f4d460797bdccbe3e"
+      "expiresAt": 1797264212,
+      "nonce": "0x8624d1bb5b18856ba50833f393eeaf649f0bc3cfbbd1b7ab65f9dd8e2d04bd8d"
     },
-    "signature": "0x23368dc6b786df5cbb953bd8fdb13d7d4c1b60fa2975738eeebbc8766c1d28ae40b47e10cc29c8730c613215d16fe9c63b0d878b2817edb68e3e6bf4f58f06821c"
+    "signature": "0xd7e2fc6b032a45cc47d8468cc81a4cb2c89557e0f30c5ba8ca60e7d1f8e6414941bf100d49f19726efa9eb6128331d3ee46f07f7fa9e7afb43519175e2bae7e81b"
   },
   "response": {
     "version": 1,
     "decision": "ACCEPT",
-    "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+    "buyer": "0xCc37F1Ed78dEBf7bF4E97BB35FD3b3f3E29E2b24",
     "reason": {
       "code": "accepted_at_tier",
       "message": "9000 per call accepted for 5000 calls"
     },
     "agreement": {
-      "agreementId": "agr_lfAXu8JbT1hwBa1DgngLKBh",
+      "agreementId": "agr_A9lkR1kYuUVoi3WSBC1dwe7n",
       "resourceUrl": "https://api.example.com/v1/text/extract",
-      "buyer": "0xaDF612d503E744a22f4E05a9A7701db1D52A4CBA",
+      "buyer": "0xCc37F1Ed78dEBf7bF4E97BB35FD3b3f3E29E2b24",
       "unitAmount": "9000",
       "calls": 5000,
       "callsRemaining": 5000,
-      "validUntil": 1797179666,
+      "validUntil": 1797264392,
       "binding": "requote"
     },
     "quotedOffer": {
@@ -45,9 +45,9 @@
         "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
         "amount": "9000",
-        "validUntil": 1797179666
+        "validUntil": 1797264392
       },
-      "signature": "0xcf46833d5ef071c5e7be0a25cb8e55fc3a5fe493422f00d396db3cb767b30dce10e45721ce15795abcdefb51d0b81e0800801713494036e691124d2c3551236a1b"
+      "signature": "0xd019777d6f89a09bd1fffdce1b646320513e1943e2e61ca3b1b957c58f09475c20237aa5b6f179cafa4b17e7a77550c2111be40390318c0242543ac39136fe081c"
     }
   }
 }
