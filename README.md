@@ -2,7 +2,26 @@
 
 **Status:** Draft / discussion proposal. Not an x402 specification.
 **Target:** `x402-foundation/x402`, `specs/extensions/` (as `extension-negotiation.md`) if accepted.
-**Version:** 0.1 (2026-12-13)
+**Version:** 0.2 (2026-12-16) — supersedes 0.1 (2026-12-13)
+
+---
+
+## 0. Changes in 0.2, and where they came from
+
+Version 0.1 was posted as [`x402-foundation/x402#4710`](https://github.com/x402-foundation/x402/issues/4710).
+A maintainer replied on 2026-12-15 with four substantive objections. This revision
+answers each of them in the normative text, and each answer is backed by an
+executable check in `reference/`.
+
+| # | Maintainer objection (2026-12-15) | Where it is answered | What changed |
+| --- | --- | --- | --- |
+| 1 | Should this be an extension or a scheme? A scheme named `negotiated` risks being proposed as a new settlement mechanism. An extension that reduces the negotiated quote to `accepts[].amount` at the 402 door is safer and reuses existing settlement. | §7.1, §7.6 | Profile A (`requote`) is stated as the **default and normative** profile. A dedicated settlement scheme is explicitly out of scope; the negotiated price is always carried by the ordinary `accepts[].amount`, so every existing facilitator, spend-cap and receipt check works unmodified. |
+| 2 | Pin down redemption wiring: what is a quote id bound to, is it single-use, and how does a stale/used id behave? Silently charging list price on a stale id is a footgun. | §7.4, §7.5 | New normative text. A quote id is bound to `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` and carries that binding in `agreement.boundTo`. Settlement is idempotent under the x402 `payment-identifier` extension. A stale, unknown or exhausted quote id returns a **fresh 402 that still carries the negotiation advertisement** plus a `reason`, never a silent fallback to list price. |
+| 3 | The signed offer should be verifiable offline across retries, use an absolute `validUntil` rather than a relative TTL, and bind `payTo`/asset/network so a counter-offer cannot be replayed against another seller. | §5.3, §6.3 | The server's signed quote envelope (`quotedOffer`) is now returned on **both** `ACCEPT` and `COUNTER_OFFER`, uses an absolute `validUntil`, and binds `resourceUrl/scheme/network/asset/payTo` **and the committed call count**. A buyer can recover the signer with no network call to the seller. |
+| 4 | `volumeTiers` needs a stated accounting window and a stated owner of the counter, otherwise the tier is unenforceable in settlement and is only a marketing number. | §4.4 | New normative section. `tierScope` is now a required advertisement field (`commitment` or `cumulative`), and `cumulative` requires `tierWindow`. The reference implementation implements both, and `reference/test_tier_scope.py` proves they behave differently. |
+
+Nothing in 0.2 changes the shape of the 402 challenge or the three decision
+outcomes. Existing clients that ignore `extensions["negotiation"]` are unaffected.
 
 ---
 
@@ -82,6 +101,10 @@ price.** That is the entire scope of this proposal.
 | **redeem** | The act of paying under an agreement, by any x402 scheme. |
 | **floor** | `negotiation.info.min` — the lowest unit amount the server will ever accept. |
 | **tier** | A `volumeTiers` entry: a quantity threshold at which the server accepts a given unit amount unconditionally. |
+| **tier scope** | `negotiation.info.tierScope` — which volume unlocks a tier: the calls committed by the offer (`commitment`), or the buyer's settled calls in a window plus this offer (`cumulative`). §4.4. |
+| **quote id** | `agreement.agreementId` — the opaque handle the client presents to redeem at the agreed price. Bound to a merchant entry (§7.4). |
+| **binding** | `agreement.boundTo` — the `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` a quote id was issued for. |
+| **payment-identifier** | The x402 idempotency key naming a logical settlement. A retry with the same identifier returns the original result and consumes no additional call (§7.5). |
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT, MAY are to be interpreted as in RFC 2119.
 
@@ -113,6 +136,8 @@ intends to pay.
 | `acceptIndex` | integer | No | Which `accepts[]` entry this applies to. Convenience only. |
 | `min` | string | No | Hard floor for unit amount. Server MUST NOT accept below this. |
 | `volumeTiers` | array | No | Unconditional price ladder. Sorted ascending by `minCalls`. |
+| `tierScope` | string | Yes | How tier eligibility is computed: `commitment` or `cumulative`. See §4.4. |
+| `tierWindow` | integer | Conditional | Accounting window in seconds. REQUIRED when `tierScope` is `cumulative`. |
 | `expiresIn` | integer | Yes | Seconds a decision or agreement remains valid, counted from issuance. |
 | `formats` | array of string | No | Accepted offer envelope formats: `eip712`, `jws`. Default `["eip712"]`. |
 | `maxCalls` | integer | No | Upper bound on `calls` in a single offer. Servers SHOULD set it to bound integer arithmetic. |
@@ -133,7 +158,57 @@ trust tiers has no reason to compute one.
 `unitAmount < min` may ever produce `ACCEPT`, **including via counter-offer**. A
 counter-offer below `min` MUST NOT be emitted.
 
-### 4.3 Example advertisement
+### 4.4 Tier accounting: scope, window, and who owns the counter
+
+A `volumeTiers` entry is only meaningful if the server can say **which volume** it is
+counting. "1,000 calls" is ambiguous: 1,000 calls committed by this offer, or 1,000
+calls this buyer has made in the last month? Those are different commercial products
+and only one of them can be settled against.
+
+A server advertising `volumeTiers` MUST also advertise `tierScope`, which selects the
+accounting rule:
+
+| `tierScope` | Tier lookup uses | Server MUST also advertise | Meaning |
+| --- | --- | --- | --- |
+| `commitment` | The `calls` committed by the offer being decided. | — | A bulk commitment discount. The buyer promises N calls at a unit price; the server holds that price for N calls of this agreement. Volume is scoped to the agreement, so there is no counter to keep and no window to expire. |
+| `cumulative` | The buyer's calls **settled** inside the accounting window, **plus** the `calls` committed by the offer being decided. | `tierWindow` (seconds) | A relationship discount. The price reflects the buyer's actual history. The counter is the server's, and the window bounds how far back it looks. |
+
+**Normative rule (the scope MUST be visible).** A server that advertises `volumeTiers`
+MUST advertise `tierScope`. A tier ladder without a stated scope is not a promise a
+client can rely on, because the server and the client may disagree about which volume
+unlocked the tier — and the disagreement always resolves in the server's favour.
+
+**Normative rule (the window MUST be bounded).** When `tierScope` is `cumulative`, the
+server MUST advertise `tierWindow`, and MUST count only calls settled within
+`tierWindow` seconds of the evaluation. The window is the server's to choose; clients
+MUST NOT assume a default.
+
+**Normative rule (the counter belongs to the server).** The server owns the counter and
+MUST compute it per buyer identity. A buyer MAY split volume across identities to
+unlock a tier it has not earned; that is a known and accepted weakness of `cumulative`
+scope, and it is the reason `commitment` exists as the default. This proposal does not
+attempt to solve buyer identity (§11.1).
+
+**Normative rule (committed is not settled).** Under `cumulative`, only calls that have
+actually been settled count toward the window. Committed-but-unsettled calls MUST NOT
+be counted, or a buyer could unlock a tier by opening many agreements and never paying
+for them.
+
+**Worked example.** Ladder: `20 calls -> 7000`, floor `6000`, list `12000`.
+
+- Buyer A settles 20 calls, then offers 5 calls at `7000`.
+  - `cumulative`: A's volume is `20 + 5 = 25 >= 20`, so the tier applies and the
+    server MUST reply `ACCEPT` at `7000`.
+  - `commitment`: A's volume is `5 < 20`, so no tier applies and the server MUST NOT
+    reply `ACCEPT` at `7000`; it would counter at the list price.
+- Buyer B, who has settled nothing, offers the same 5 calls at `7000` and is treated
+  identically under `commitment`, and identically to A under `cumulative` if A had
+  settled nothing.
+
+`reference/test_tier_scope.py` asserts exactly this, in both directions, against two
+separate server processes.
+
+### 4.5 Example advertisement
 
 ```json
 {
@@ -164,6 +239,7 @@ counter-offer below `min` MUST NOT be emitted.
           { "minCalls": 1000,  "unitAmount": "9000" },
           { "minCalls": 10000, "unitAmount": "7000" }
         ],
+        "tierScope": "commitment",
         "expiresIn": 300,
         "formats": ["eip712"],
         "maxCalls": 100000
@@ -266,7 +342,7 @@ Types (normative; MUST NOT be transmitted on the wire):
 
 `format: "jws"` is reserved: JSON Web Signature over the canonical JSON of `payload`, with
 `kid` resolving to the buyer's key per `offer-receipt` §4.5.1's authorization approaches.
-No design work has gone into it beyond reserving the name; treat it as undefined in v0.1.
+No design work has gone into it beyond reserving the name; treat it as undefined in v0.2.
 
 ### 5.4 What the server MUST verify
 
@@ -315,9 +391,9 @@ handling.
 | --- | --- | --- | --- |
 | `version` | integer | always | `1`. |
 | `decision` | string | always | `ACCEPT` \| `COUNTER_OFFER` \| `REJECT`. |
-| `reason` | object | always | `{code, message, details?}`. `code` is the machine-readable field. |
+| `reason` | object | always | `{code, message}`. **Mandatory on every outcome**, including `ACCEPT`: a client that gets a price it did not expect needs to know why, and an `ACCEPT` without a reason hides whether the price came from a tier, from the floor, or from the server's discretion. The `code` is a stable machine-readable token; the `message` is human-facing and MAY change. An optional `details` object MAY carry extra machine-readable context. |
 | `agreement` | object | `ACCEPT` | §6.2. |
-| `quotedOffer` | object | `ACCEPT`, SHOULD | A signed `offer-receipt` offer for the agreed terms (§6.3). |
+| `quotedOffer` | object | `ACCEPT`, `COUNTER_OFFER` | A signed offer for the quoted terms (§6.3). |
 | `counter` | object | `COUNTER_OFFER` | `{unitAmount, calls, validUntil}`. |
 | `buyer` | string | always | Echo of the signer; lets the client detect a response mismatch. |
 
@@ -327,12 +403,24 @@ handling.
 {
   "agreementId": "agr_01J9Z3K4M5N6P7Q8R9S0T1U2V3",
   "resourceUrl": "https://api.example.com/v1/text/extract",
+  "scheme": "exact",
+  "network": "eip155:8453",
+  "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
   "buyer": "0x1f2e3d4c5b6a798807162534435261708f9e0d1c",
   "unitAmount": "8000",
   "calls": 5000,
   "callsRemaining": 5000,
   "validUntil": 1765680300,
-  "binding": "requote"
+  "binding": "requote",
+  "boundTo": {
+    "resourceUrl": "https://api.example.com/v1/text/extract",
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+    "acceptIndex": 0
+  }
 }
 ```
 
@@ -340,20 +428,43 @@ handling.
 secret; but a guessable id lets an unrelated party burn another buyer's quota, so treat it
 as opaque and ≥ 128 bits). `binding` declares which redemption profile applies (§7).
 
+`boundTo` records the merchant entry the quote id was issued for. See §7.4.
+
 ### 6.3 `quotedOffer`
 
-On `ACCEPT`, the server SHOULD return a `quotedOffer` in the existing `offer-receipt`
-extension's signed-offer format (`format`, `payload`, `signature`), with:
+The server MUST return a `quotedOffer` on `ACCEPT` and on `COUNTER_OFFER`, in the existing
+`offer-receipt` extension's signed-offer format (`format`, `payload`, `signature`):
 
-- `payload.amount` = the agreed `unitAmount`,
-- `payload.validUntil` = `agreement.validUntil`,
+- `payload.amount` = the agreed (or countered) `unitAmount`,
+- `payload.calls` = the committed call count,
+- `payload.validUntil` = the absolute unix timestamp at which the terms stop being valid,
 - all other payload fields copied from the client's offer.
 
-This gives the client a server-signed artifact it can verify offline and present later.
-**Open question:** `offer-receipt`'s `amount` means "amount for the `accepts[]` entry", which
-here means per-call rather than per-request. Either `offer-receipt` gains an optional
-`quantity` field, or the two artifacts stay separate and the agreement is the quantity
-carrier. v0.1 does the latter and flags the former (§11.3, Q2).
+**Normative rule (the quoted terms are signed).** A server MUST NOT communicate a
+negotiated price to a client in unsigned form. The `quotedOffer` is what makes the
+price a verifiable artifact rather than an assertion.
+
+**Normative rule (absolute expiry).** `payload.validUntil` MUST be an absolute unix
+timestamp in seconds. A relative TTL MUST NOT be used, because a relative value cannot
+be verified offline: the verifier would have to trust the issuer's clock and the
+transport's latency, and the artifact would stop being verifiable the moment it
+crosses a process boundary or is retried later.
+
+**Normative rule (the signature binds the terms).** The signed payload MUST cover
+`resourceUrl`, `scheme`, `network`, `asset`, `payTo`, `amount` and `calls`. A quote
+that does not bind `payTo` can be replayed against a different merchant; a quote that
+does not bind `calls` can have its quantity altered in flight.
+
+A client MUST verify the signature before treating the terms as binding, and MAY verify
+it offline: recovering the signer requires only the signed payload and the signature,
+not a network round trip to the seller. The reference implementation exposes this as
+`verify_server_offer()` in `reference/server.py` and exercises it in
+`reference/test_flow.py`.
+
+**Open question:** `offer-receipt`'s `amount` means "amount for the `accepts[]` entry",
+which here means per-call rather than per-request. Either `offer-receipt` gains an
+optional `quantity` field, or the two artifacts stay separate and the agreement is the
+quantity carrier. v0.2 does the latter and flags the former (§11.3, Q2).
 
 ---
 
@@ -363,7 +474,26 @@ The negotiated price has to survive from "agreement" to "payment" without invent
 payment semantics. Two profiles are defined; a server picks one per resource and declares it
 in `agreement.binding`.
 
-### 7.1 Profile A — `requote` (works with `exact`)
+### 7.1 Profile A — `requote` (works with `exact`) — the default
+
+**Profile A is the default and the normative profile.** A server that implements this
+extension MUST make Profile A available, and MUST NOT require a client to use anything
+else to obtain a negotiated price.
+
+The rationale is that Profile A requires **no new settlement machinery**. The negotiated
+price is carried by the ordinary `accepts[].amount`, so:
+
+- existing facilitators settle it without knowing this extension exists;
+- existing client-side spend caps and per-call allowlists see the negotiated price, not
+  the list price, and therefore still enforce the limit the buyer actually agreed to;
+- existing receipt and audit tooling sees a normal `PaymentRequired` / `PaymentPayload`
+  pair;
+- no new scheme name enters the `scheme` field, so no new settlement mechanism is
+  proposed.
+
+A dedicated settlement scheme (e.g. `scheme: "negotiated"`) is explicitly **out of scope**
+for this proposal. Proposing one would invite the settlement layer to grow a second
+mechanism, and would require every facilitator to learn it, for no gain.
 
 The client presents the agreement id on the resource request:
 
@@ -402,11 +532,86 @@ misbehaves. No new header, no re-quote round trip; the cost is that the client m
 authorize the full list price. This is the profile that composes with `batch-settlement`'s
 existing dynamic pricing.
 
+Profile B is **optional and explicitly secondary**. It requires the client to authorize
+the list price before it knows the negotiated one, which is in tension with a client's
+own maximum-spend policy: a client that caps its per-call spend at the negotiated price
+cannot use Profile B at all. It exists so that a server already using `upto` or
+`batch-settlement` can support negotiation without changing its settlement path.
+
 ### 7.3 Why not put the price in `PaymentPayload` in profile A
 
 Because the client would have to *guess* the amount before paying: `PaymentPayload.accepted.amount`
 must match `accepts[].amount`, and a client that pays 8000 against a 12000 challenge is
 simply underpaying. Re-quoting is the only way to keep `exact` semantics intact.
+
+### 7.4 What a quote id is bound to
+
+A quote id is a bearer capability: whoever holds it can consume the agreement's remaining
+calls. It therefore MUST be bound to the merchant entry it was issued for, and the
+binding MUST travel with it so that a server can check it.
+
+**Normative rule (binding is explicit).** An agreement MUST carry a `boundTo` object
+naming the `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` it was issued for.
+A server MUST verify that the entry it is about to serve matches `boundTo` before honouring
+the quote id, and MUST refuse with `409 quote_binding_mismatch` if it does not.
+
+Without this rule, a quote id issued for one resource could be replayed against another
+resource or another merchant entry on the same host, at a price the buyer never agreed to.
+
+**Normative rule (a quote id is not a bearer token for another buyer).** A quote id MUST
+be bound to the buyer identity in the agreement. A server MUST reject a redemption whose
+paying address differs from `agreement.buyer`, unless it has established that the
+different identity is controlled by the same party.
+
+### 7.5 Stale, unknown and exhausted quote ids
+
+A client holds a quote id across retries, across a slow network, and across restarts. The
+quote may have expired, been fully consumed, or never existed. The server has to answer
+that situation, and the answer must not mislead the client.
+
+**Normative rule (no silent fallback).** When a presented quote id cannot be honoured —
+it is unknown, expired, or exhausted — the server MUST NOT silently fall back to the list
+price. The client asked for a negotiated price; silently charging the list price would
+look like the negotiation succeeded.
+
+**Normative rule (fresh challenge).** Instead, the server MUST return a fresh `402`
+`PaymentRequired` document that:
+
+- carries `accepts[].amount` at the current list price, so the client can still proceed
+  if it chooses to;
+- still carries `extensions["negotiation"].info`, so the client can immediately
+  re-negotiate rather than treating the response as a dead end;
+- carries `info.reason` with one of `unknown_agreement`, `agreement_exhausted`,
+  `offer_expired`, and `info.staleQuoteId` naming the offending id.
+
+The response status is `402`, not `4xx`. The request was well-formed; the *state* of the
+quote is what failed, and `402` keeps the client's retry path uniform.
+
+**Normative rule (settlement is idempotent).** A client that retries a settlement it has
+already sent MUST NOT be charged twice, and MUST NOT be told it is underpaying. The x402
+`payment-identifier` extension already names the logical settlement; a server that
+supports this extension MUST use it, if present, as the idempotency key:
+
+- the first settlement with a given `payment-identifier` proceeds normally;
+- a repeat with the same `payment-identifier` and the same amount returns the original
+  result, including the original `callsRemaining`, and MUST NOT consume a second call;
+- a repeat with the same `payment-identifier` but a *different* amount MUST be refused
+  with `409 payment_identifier_conflict`.
+
+A server MUST evaluate the idempotency check **before** the payment-nonce replay check,
+because a legitimate retry reuses the same authorization nonce. The reference implementation
+does exactly this.
+
+### 7.6 What this extension does not propose
+
+For the avoidance of doubt, this extension does **not** propose:
+
+- a new `scheme` value, and therefore no new settlement mechanism (§7.1);
+- any change to how funds move, to the facilitator, or to EIP-3009;
+- refunds, chargebacks, escrow, slashing, reputation, or dispute arbitration — those
+  belong to the settlement and application layers, not to price discovery;
+- a buyer-identity or reputation system, which is what would make `cumulative` tier scope
+  safe against volume splitting (§4.4).
 
 ---
 
@@ -459,12 +664,26 @@ State is server-local. Nothing is written onchain, and a facilitator has no part
 | `400` | `malformed_offer` | Body is not a valid offer (schema violation). |
 | `400` | `offer_expired` | `expiresAt <= now`, or `expiresAt` beyond the allowed window. |
 | `401` | `bad_signature` | Signature does not recover to `payload.buyer`. |
-| `404` | `unknown_agreement` | `X402-Negotiation-Id` names an agreement this server did not issue or has pruned. |
-| `409` | `duplicate_nonce` | `(buyer, nonce)` already seen. Also used when redeeming an exhausted agreement. |
+| `409` | `duplicate_nonce` | `(buyer, nonce)` already seen. |
+| `409` | `quote_binding_mismatch` | The quote id was issued for a different `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` than the entry being served (§7.4). |
+| `409` | `payment_identifier_conflict` | A `payment-identifier` was reused with a different amount (§7.5). |
+| `413` | `malformed_offer` | Request body too large. |
 | `415` | `unsupported_format` | `format` not in `info.formats`. |
 | `422` | `resource_not_negotiable` | The offer's `(resourceUrl, asset, payTo)` triple does not match a negotiable resource. |
 | `429` | `rate_limited` | Per-buyer or per-IP budget exceeded. MUST include `Retry-After`. |
 | `503` | `negotiation_unavailable` | Server temporarily not accepting offers; client SHOULD fall back to list price. |
+
+Separately, on the **resource** request rather than the offer endpoint, a payment that
+fails verification is answered with `402` and `error.code = "invalid_payment"` — the same
+status as the ordinary x402 challenge, because from the client's point of view the payment
+did not clear and a fresh challenge is the correct response.
+
+**Note on stale quote ids.** A `X402-Negotiation-Id` naming an unknown, expired or
+exhausted agreement is **not** a protocol error and is **not** answered with `4xx`. The
+request was well-formed; the quote's state is what failed. The server answers with a
+fresh `402` `PaymentRequired` that carries the current list price, the negotiation
+advertisement, and `info.reason` naming the cause (§7.5). A `404` here would break the
+client's fallback path and teach clients that a lost quote id is a dead end.
 
 Error body:
 
@@ -506,8 +725,13 @@ most important compatibility property of the extension.
 | **DoS via negotiation spam** | Per-buyer and per-IP token buckets; a signed offer costs the sender a key, not money, so limits are the only defence. See §11.1. |
 | **Quota burn** — attacker exhausts a competitor's `calls` allocation. | Agreements are per-`buyer` and require that buyer's signature; `callsRemaining` decrements only on settlement, never on offer. |
 | **Price probing / scraping the demand curve** | The floor and tiers are public by construction; anything the server does not want public MUST NOT appear in `volumeTiers`. |
-| **Clock skew** | `expiresAt` is absolute; servers SHOULD allow small skew (≤ 60s) when validating, and clients SHOULD prefer short windows. |
+| **Clock skew** | `expiresAt` is absolute; servers SHOULD allow small skew (≤ 60s) when validating, and clients SHOULD prefer short windows. The server's signed `quotedOffer.validUntil` is also absolute, so it can be checked offline without trusting a relative TTL. |
 | **Integer surprises** | `unitAmount` is a decimal string, not a number, exactly as in x402 core. `calls × unitAmount` MUST be computed in arbitrary precision and MUST be bounded by `maxCalls`. |
+| **Quote id replayed on another resource or merchant** | The agreement carries `boundTo`; the server MUST check it against the entry it is about to serve and refuse with `409 quote_binding_mismatch` (§7.4). |
+| **Stale quote silently charged at list price** | Forbidden. A stale/unknown/exhausted quote id produces a fresh `402` carrying the advertisement and `info.reason`, so the client can see that the negotiation did not apply (§7.5). |
+| **Retried settlement charged twice** | Settlement is keyed by the x402 `payment-identifier`; a repeat with the same identifier and amount returns the original result and consumes no additional call (§7.5). |
+| **Tampered server counter-offer** | The counter is returned in the same signed `quotedOffer` envelope as an accepted quote, binding `amount` and `calls`. A client MUST verify before accepting. |
+| **Volume splitting to unlock a tier** | Acknowledged, not solved. `cumulative` scope is the server's counter per buyer identity; a buyer MAY split identities to defeat it. `commitment` scope exists because it is immune to this (§4.4, §11.1). |
 
 ### 10.2 Economic weaknesses (stated plainly)
 
@@ -519,7 +743,7 @@ most important compatibility property of the extension.
    accepts every offer at its floor earns the floor from exactly the customers it could have
    charged more. Tiers make this explicit rather than eliminating it.
 3. **Free negotiation is free to abuse.** See §11.1. This is the known-weak spot of the whole
-   design and it has no clean answer in v0.1.
+   design and it has no clean answer in v0.2.
 4. **No privacy for the buyer.** In `eip712` format the buyer's address is the negotiation
    identity, and it is linkable across resources on the same server. A privacy-preserving
    variant would need blind signatures or an attestation relay; out of scope.
@@ -539,7 +763,7 @@ refund clause stops being a pricing mechanism and becomes an under-specified exc
 
 Should a negotiation request itself cost money?
 
-- **Free** (v0.1 default): zero friction, but any agent can spam offers. Server cost is one
+- **Free** (v0.2 default): zero friction, but any agent can spam offers. Server cost is one
   ECDSA recovery plus state per nonce; at 1k req/s that is a real bill, and rate limits are
   trivially defeated by generating fresh keys (Sybil). Since `buyer` is just an address, key
   generation is free.
@@ -552,13 +776,15 @@ Should a negotiation request itself cost money?
   volume can participate at all, and let tier hits be answered from a stateless table so the
   common case costs no storage.
 
-v0.1 ships the middle ground and does not claim it is sufficient.
+v0.2 ships the middle ground and does not claim it is sufficient.
 
 ### 11.2 Other open questions
 
-- **Extension vs scheme.** A `negotiated-exact` scheme that folds the agreement into
-  `PaymentRequirements.extra` would avoid the new header in Profile A but couples pricing to
-  one payment scheme. Extension is less invasive; scheme is more enforceable.
+- **Extension vs scheme.** *Resolved in v0.2 in favour of extension* — see §0 row 1 and
+  §7.1. Profile A is the normative profile, and a dedicated `negotiated` scheme is
+  explicitly out of scope. What remains open is whether the ecosystem wants the *optional*
+  Profile B (`ceiling`) at all, given that it forces the client to authorize the list
+  price.
 - **Counter-offer rounds.** §8 allows unlimited counters (one per nonce). Reasonable servers
   will cap rounds; the spec does not define a counter, and probably should.
 - **Multi-buyer aggregation.** Several agents pooling calls into one agreement is a natural
@@ -566,11 +792,20 @@ v0.1 ships the middle ground and does not claim it is sufficient.
 - **Facilitator visibility.** A facilitator sees the settled amount but not the agreement, so
   it cannot tell a negotiated discount from an underpayment. That is fine today (the server
   is the price authority) but blocks any facilitator-side price policy.
+- **Where the tier counter lives.** §4.4 defines the *rule* for tier accounting, but not
+  where the counter is stored. A stateless server cannot offer `cumulative` scope without
+  external state, and a stateful one has to decide what happens on failover. This is the
+  main operational cost of `cumulative` and is a reason `commitment` is the default.
 
-### 11.3 Questions for maintainers (the ones I actually want answered)
+### 11.3 Questions for maintainers (updated for v0.2)
 
-1. Should this be an **extension** at all, or does it belong as a **scheme**
-   (`negotiated-exact`) so the price is enforceable inside `PaymentRequirements`?
+Question 1 from v0.1 was asked and answered by a maintainer on 2026-12-15: the extension
+form is preferred, with the negotiated price reduced to `accepts[].amount` at the 402
+door. v0.2 implements exactly that and makes it normative (§7.1). The remaining questions:
+
+1. ~~Should this be an extension or a scheme?~~ **Answered 2026-12-15 — extension.** Does
+   the maintainer's answer extend to the optional Profile B (`ceiling`), or should v0.3
+   drop Profile B entirely and ship Profile A only?
 2. Profile A introduces one request header (`X402-Negotiation-Id`) and a re-quote round trip.
    Is that preferable to Profile B's approach of reusing `upto`/`batch-settlement` caps, given
    that Profile B forces the client to authorize the list price?
@@ -578,6 +813,13 @@ v0.1 ships the middle ground and does not claim it is sufficient.
    (RFC 9421) instead of a standalone EIP-712 envelope? Reuse beats novelty, but RFC 9421
    covers the *HTTP request*, not the *terms*, which makes it awkward for an artifact that
    must be verifiable later and offline.
+4. The server's reply is signed with a standalone EIP-712 `Offer` type (§6.3). Should that
+   reuse the `offer-receipt` extension's existing signed-offer type verbatim, so that
+   `offer-receipt` gains an optional `calls` field instead of this proposal defining a
+   second signed-offer type?
+5. Is `tierScope` the right name and the right split? An alternative is to require
+   `minCalls` to carry its own window (e.g. `minCalls: 1000, windowSeconds: 2592000`)
+   so that different tiers can have different windows.
 
 ---
 
@@ -601,14 +843,17 @@ An `ACCEPT` is only useful if the client can prove later that the server agreed.
 
 - **Transport-level**: ordinary TLS. Sufficient for immediate redemption; useless for
   showing a third party what was agreed.
-- **Signed agreement** (`quotedOffer`, §6.3): an `offer-receipt`-compatible signed offer with
-  `validUntil`. Clients SHOULD request and store it when the negotiated amount matters for
-  accounting or dispute resolution. Signer authorization follows `offer-receipt` §4.5.1
+- **Signed agreement** (`quotedOffer`, §6.3): a signed offer carrying the agreed
+  `amount`, the committed `calls`, and an absolute `validUntil`. The server MUST return it
+  on both `ACCEPT` and `COUNTER_OFFER`. Clients SHOULD request and store it when the
+  negotiated amount matters for accounting or dispute resolution, and MUST be able to
+  verify it offline (§6.3). Signer authorization follows `offer-receipt` §4.5.1
   verbatim — that is, the signing key must be bound to the service identity (payTo key,
   `did:web`, DNS TXT, or an external registry).
 
-v0.1 does not define a separate signature format for the agreement. Reusing `offer-receipt`
-is the point: this extension should not introduce a second signing scheme into the ecosystem.
+v0.2 does not define a separate signature format for the agreement. Reusing the
+`offer-receipt` shape is the point: this extension should not introduce a second signing
+scheme into the ecosystem.
 
 ---
 
@@ -618,13 +863,43 @@ is the point: this extension should not introduce a second signing scheme into t
 this document. It is not production code and does not settle anything onchain. It
 implements:
 
-- a 402 challenge carrying `extensions["negotiation"]`;
+- a 402 challenge carrying `extensions["negotiation"]`, including `tierScope`;
 - `POST /v1/negotiate` with EIP-712 verification, nonce tracking, rate limiting, and all
   three decisions;
-- Profile A redemption via `X402-Negotiation-Id`, with `callsRemaining` accounting.
+- Profile A redemption via `X402-Negotiation-Id`, with `callsRemaining` accounting;
+- quote-id binding (`boundTo`) with `409 quote_binding_mismatch` on mismatch;
+- fresh-402 handling for stale, unknown and exhausted quote ids, carrying `info.reason`;
+- settlement idempotency keyed on the x402 `payment-identifier`, evaluated **before** the
+  nonce replay check;
+- a signed `quotedOffer` on both `ACCEPT` and `COUNTER_OFFER`, verifiable offline via
+  `verify_server_offer()`;
+- both tier accounting scopes (`commitment`, `cumulative`), selectable with
+  `X402NEG_TIER_SCOPE` and `X402NEG_TIER_WINDOW`.
 
-Run `reference/test_flow.py` to exercise accept / counter / reject / replay / rate-limit
-paths against it.
+### 14.1 Tests
+
+| Command | What it proves |
+| --- | --- |
+| `python reference/test_flow.py` | The full protocol surface: advertisement, all three decisions, schema validation of every response, signature and tamper rejection, nonce replay, rate limiting, foreign resources, Profile A re-quote, settlement, settlement replay, stale-quote fresh 402, offline verification of the signed quote, and payment-identifier idempotency. 37 checks. |
+| `python reference/test_tier_scope.py` | That `tierScope` is behaviourally real: under `cumulative`, a buyer with settled history is priced differently from a fresh buyer making the identical offer, and under `commitment` both are priced identically. 9 checks. |
+| `python reference/test_schemas.py` | That the published JSON Schemas *enforce* the normative rules in this document — tier scope is mandatory when tiers are advertised, `tierWindow` is mandatory under `cumulative`, every decision carries a reason, `quotedOffer` is mandatory on `ACCEPT` and `COUNTER_OFFER`, its payload carries the signed quantity and an absolute `validUntil`, and no unsigned field can ride along. 39 checks. |
+
+All three suites are self-contained: they start the server on a spare port, sign real
+EIP-712 payloads, and assert against live HTTP responses.
+
+```console
+$ python reference/test_flow.py
+...
+37/37 checks passed
+
+$ python reference/test_tier_scope.py
+...
+9/9 checks passed
+
+$ python reference/test_schemas.py
+...
+39/39 checks passed
+```
 
 ## 15. Appendix — full example round trip
 
@@ -636,7 +911,7 @@ HTTP/1.1 402 Payment Required
 Content-Type: application/json
 PAYMENT-REQUIRED: <base64 PaymentRequired>
 
-{ ... §4.3 ... }
+{ ... §4.5 ... }
 ```
 
 ```http
@@ -654,12 +929,31 @@ HTTP/1.1 200 OK
   "decision": "COUNTER_OFFER",
   "reason": { "code": "below_floor_for_volume", "message": "8000 below the 10000-call tier price of 7000" },
   "counter": { "unitAmount": "8500", "calls": 5000, "validUntil": 1765680300 },
+  "quotedOffer": {
+    "format": "eip712",
+    "payload": {
+      "version": 1,
+      "resourceUrl": "https://api.example.com/v1/text/extract",
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      "amount": "8500",
+      "calls": 5000,
+      "validUntil": 1765680300
+    },
+    "signature": "0x8c1f...9a"
+  },
   "buyer": "0x1f2e..."
 }
 ```
 
 Client re-signs at 8500 with a new nonce → `ACCEPT` → agreement → next resource request
 carries `X402-Negotiation-Id` → 402 with `amount = "8500"` → pay `exact` → 200.
+
+If the quote id has expired by then, the server answers with a fresh 402 carrying the
+advertisement and `info.reason: "offer_expired"`, so the client can re-negotiate rather
+than being silently charged 12000.
 
 ---
 
@@ -668,3 +962,4 @@ carries `X402-Negotiation-Id` → 402 with `amount = "8500"` → pay `exact` →
 | Version | Date | Change |
 | --- | --- | --- |
 | 0.1 | 2026-12-13 | Initial draft: advertisement, offer, decision, agreement, two redemption profiles, threat table, stated weaknesses. |
+| 0.2 | 2026-12-16 | Answers the four maintainer objections of 2026-12-15. Profile A made normative and a dedicated scheme ruled out (§7.1, §7.6). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Schemas and reference implementation updated; 85 executable checks across three suites now cover the new behaviour. |
