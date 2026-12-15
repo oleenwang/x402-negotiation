@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oleenwang/x402-negotiation/main/schema/offer.schema.json",
+  "$ref": "negotiation-offer.schema.json",
+  "title": "x402 NegotiationOffer envelope (alias)",
+  "description": "Convenience alias for negotiation-offer.schema.json; same document, no extra constraints."
+}
