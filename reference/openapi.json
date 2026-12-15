@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "x402 negotiation extension — reference server",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Reference implementation used to validate the draft negotiation extension. Settlement is not executed; payments are verified and dropped."
   },
   "servers": [{ "url": "http://127.0.0.1:8767" }],
@@ -22,7 +22,7 @@
             "in": "header",
             "required": false,
             "schema": { "type": "string" },
-            "description": "Profile A (requote): re-prices this request at the agreed unit amount."
+            "description": "Profile A (requote): re-prices this request at the agreed unit amount. If the quote id is unknown, expired or exhausted, the server returns a FRESH 402 that still carries extensions.negotiation plus info.reason — it never falls back silently to the list price."
           },
           {
             "name": "PAYMENT-SIGNATURE",
@@ -30,13 +30,20 @@
             "required": false,
             "schema": { "type": "string" },
             "description": "base64 x402 PaymentPayload carrying an EIP-3009 authorization."
+          },
+          {
+            "name": "X402-PAYMENT-IDENTIFIER",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "Idempotency key naming a logical settlement. A retry with the same identifier and the same amount returns the original result and consumes no additional call; a retry with a different amount is refused with 409 payment_identifier_conflict. Evaluated BEFORE the payment-nonce replay check, because a legitimate retry reuses the same authorization nonce."
           }
         ],
         "responses": {
-          "402": { "description": "PaymentRequired (x402Version 2) plus extensions.negotiation" },
+          "402": { "description": "PaymentRequired (x402Version 2) plus extensions.negotiation. Also returned for a stale, unknown or exhausted quote id, with extensions.negotiation.info.reason naming the cause." },
           "200": { "description": "Paid" },
-          "404": { "description": "unknown_agreement" },
-          "409": { "description": "duplicate_nonce / exhausted / expired agreement" }
+          "401": { "description": "bad_signature" },
+          "409": { "description": "duplicate_nonce / quote_binding_mismatch / payment_identifier_conflict" }
         }
       }
     },
@@ -52,13 +59,22 @@
           }
         },
         "responses": {
-          "200": { "description": "ACCEPT | COUNTER_OFFER | REJECT" },
+          "200": {
+            "description": "ACCEPT | COUNTER_OFFER | REJECT. All three are HTTP 200. ACCEPT and COUNTER_OFFER both carry quotedOffer, a signed envelope binding the amount, the committed call count and an absolute validUntil.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "https://raw.githubusercontent.com/oleenwang/x402-negotiation/main/schema/negotiation-decision.schema.json" }
+              }
+            }
+          },
           "400": { "description": "malformed_offer / offer_expired" },
           "401": { "description": "bad_signature" },
           "409": { "description": "duplicate_nonce" },
+          "413": { "description": "malformed_offer (request body too large)" },
           "415": { "description": "unsupported_format" },
           "422": { "description": "resource_not_negotiable" },
-          "429": { "description": "rate_limited" }
+          "429": { "description": "rate_limited" },
+          "503": { "description": "negotiation_unavailable" }
         }
       }
     }
