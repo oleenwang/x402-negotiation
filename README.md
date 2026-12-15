@@ -272,7 +272,8 @@ No design work has gone into it beyond reserving the name; treat it as undefined
 
 In this order (cheapest first, so an attacker cannot force expensive work):
 
-1. Body parses and validates against `schema/negotiation-offer.schema.json`.
+1. Body parses and validates against `schema/negotiation-offer.schema.json` (also reachable
+   as the alias `schema/offer.schema.json`).
 2. `format` is in `info.formats`.
 3. `resourceUrl`, `scheme`, `network`, `asset`, `payTo` match an entry this server serves.
 4. `expiresAt > now`, and `expiresAt - now <= maxTimeoutSeconds` of the entry (an offer with
