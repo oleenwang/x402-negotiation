@@ -431,6 +431,26 @@ def decide(payload: dict) -> tuple[int, dict]:
     }
 
 
+def payment_agreement_id(header: str | None) -> str | None:
+    """The quote id echoed inside a PaymentPayload, for audit.
+
+    `PaymentPayload.extensions.negotiation.info.agreementId` lets a facilitator,
+    a receipt writer or an auditor learn which agreement a settlement belongs
+    to. It is read best-effort: a payload that is absent, unparseable or
+    simply has no echo yields None rather than an error, because the echo is
+    advisory and the header is authoritative.
+    """
+    if not header:
+        return None
+    try:
+        doc = json.loads(base64.b64decode(header))
+        info = doc.get("extensions", {}).get("negotiation", {}).get("info", {})
+        value = info.get("agreementId")
+        return value if isinstance(value, str) and value else None
+    except Exception:  # noqa: BLE001 - an unparseable payload is handled elsewhere
+        return None
+
+
 def verify_payment(header: str, expected_amount: int) -> tuple[bool, str]:
     try:
         doc = json.loads(base64.b64decode(header))
@@ -552,6 +572,19 @@ class Handler(BaseHTTPRequestHandler):
     def resource(self):
         agreement = None
         agree_id = self.headers.get("X402-Negotiation-Id")
+
+        # The quote id may also be echoed inside the PaymentPayload, as
+        # `extensions.negotiation.info.agreementId`. That echo is not an
+        # alternative to the header: the header decides which price is charged
+        # (it must be read before the client constructs the payload), while the
+        # echo is what a facilitator, a receipt writer or an auditor reads to
+        # learn which agreement the settlement belongs to. When both are
+        # present they MUST agree; a mismatch is refused.
+        payload_agree_id = payment_agreement_id(self.headers.get("PAYMENT-SIGNATURE"))
+        if agree_id and payload_agree_id and agree_id != payload_agree_id:
+            return self._send(409, {"error": {"code": "quote_binding_mismatch",
+                                              "message": "header and payload quote ids disagree"}})
+
         if agree_id:
             with LOCK:
                 a = AGREEMENTS.get(agree_id)

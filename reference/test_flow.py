@@ -102,7 +102,7 @@ def make_offer(account, calls: int, unit: str, *, ttl: int = 120, buyer_override
     return {"format": "eip712", "payload": payload, "signature": signed.signature.to_0x_hex()}
 
 
-def make_payment(account, amount: int) -> str:
+def make_payment(account, amount: int, agreement_id: str | None = None) -> str:
     auth = {
         "from": account.address,
         "to": PAY_TO,
@@ -136,6 +136,9 @@ def make_payment(account, amount: int) -> str:
             "authorization": auth,
         },
     }
+    if agreement_id is not None:
+        # Advisory echo of the quote id inside the PaymentPayload (README §7.3).
+        doc["extensions"] = {"negotiation": {"info": {"agreementId": agreement_id}}}
     return base64.b64encode(json.dumps(doc).encode()).decode()
 
 
@@ -396,7 +399,44 @@ def main() -> int:
               == dec_idem.get("agreement", {}).get("calls") - 1,
               f"remaining={r1.get('negotiation', {}).get('callsRemaining')}")
 
-        # 15. Reviewer point 4: the tier accounting scope must be advertised.
+        # 15. The quote id MAY be echoed in PaymentPayload.extensions for audit
+        #     (README §7.3). The header is authoritative; the echo is advisory.
+        buyer_echo = Account.create()
+        dec_echo = http("POST", "/v1/negotiate", make_offer(buyer_echo, calls=5000, unit="9000"))[1]
+        agree_echo = dec_echo.get("agreement", {}).get("agreementId")
+        amount_echo = dec_echo.get("agreement", {}).get("unitAmount")
+        check("echo fixture negotiated successfully",
+              bool(agree_echo) and bool(amount_echo),
+              f"decision={dec_echo.get('decision')} reason={dec_echo.get('reason', {}).get('code')}")
+        pay_echo = make_payment(buyer_echo, int(amount_echo), agreement_id=agree_echo)
+        st, r_echo, _ = http("POST", "/v1/text/extract", {"input": "doc"},
+                             {"PAYMENT-SIGNATURE": pay_echo, "X402-Negotiation-Id": agree_echo})
+        check("payload agreementId echo matching the header settles",
+              st == 200 and r_echo.get("paid", {}).get("amount") == amount_echo,
+              f"HTTP {st} {r_echo.get('error')}")
+
+        buyer_mis = Account.create()
+        dec_mis = http("POST", "/v1/negotiate", make_offer(buyer_mis, calls=5000, unit="9000"))[1]
+        agree_mis = dec_mis.get("agreement", {}).get("agreementId")
+        amount_mis = dec_mis.get("agreement", {}).get("unitAmount")
+        pay_mis = make_payment(buyer_mis, int(amount_mis), agreement_id="agr_not_this_one")
+        st, r_mis, _ = http("POST", "/v1/text/extract", {"input": "doc"},
+                            {"PAYMENT-SIGNATURE": pay_mis, "X402-Negotiation-Id": agree_mis})
+        check("payload agreementId disagreeing with the header -> 409",
+              st == 409 and r_mis.get("error", {}).get("code") == "quote_binding_mismatch",
+              f"HTTP {st} {r_mis.get('error')}")
+
+        buyer_only = Account.create()
+        dec_only = http("POST", "/v1/negotiate", make_offer(buyer_only, calls=5000, unit="9000"))[1]
+        agree_only = dec_only.get("agreement", {}).get("agreementId")
+        amount_only = dec_only.get("agreement", {}).get("unitAmount")
+        pay_only = make_payment(buyer_only, int(amount_only), agreement_id=agree_only)
+        st, r_only, _ = http("POST", "/v1/text/extract", {"input": "doc"},
+                             {"PAYMENT-SIGNATURE": pay_only})
+        check("payload echo alone does not select the negotiated price", st == 402,
+              f"HTTP {st} {r_only.get('error')}")
+
+        # 16. Reviewer point 4: the tier accounting scope must be advertised.
         check("advertisement states the tier accounting scope",
               info.get("tierScope") in ("commitment", "cumulative"), f"tierScope={info.get('tierScope')}")
         if info.get("tierScope") == "cumulative":

@@ -2,18 +2,20 @@
 
 **Status:** Draft / discussion proposal. Not an x402 specification.
 **Target:** `x402-foundation/x402`, `specs/extensions/` (as `extension-negotiation.md`) if accepted.
-**Version:** 0.2 (2026-12-16) — supersedes 0.1 (2026-12-13)
+**Version:** 0.3 (2026-12-16) — supersedes 0.2 (2026-12-16) and 0.1 (2026-12-13)
 
 ---
 
 ## 0. Changes in 0.2, and where they came from
 
 Version 0.1 was posted as [`x402-foundation/x402#4710`](https://github.com/x402-foundation/x402/issues/4710).
-A maintainer replied on 2026-12-15 with four substantive objections. This revision
-answers each of them in the normative text, and each answer is backed by an
-executable check in `reference/`.
+On 2026-12-15, `minia2auk` (GitHub `author_association: CONTRIBUTOR` — a community
+contributor commenting from the paying-client side, **not** a maintainer of the
+repository) replied with four substantive objections. This revision answers each of
+them in the normative text, and each answer is backed by an executable check in
+`reference/`.
 
-| # | Maintainer objection (2026-12-15) | Where it is answered | What changed |
+| # | Objection (minia2auk, 2026-12-15, community contributor) | Where it is answered | What changed |
 | --- | --- | --- | --- |
 | 1 | Should this be an extension or a scheme? A scheme named `negotiated` risks being proposed as a new settlement mechanism. An extension that reduces the negotiated quote to `accepts[].amount` at the 402 door is safer and reuses existing settlement. | §7.1, §7.6 | Profile A (`requote`) is stated as the **default and normative** profile. A dedicated settlement scheme is explicitly out of scope; the negotiated price is always carried by the ordinary `accepts[].amount`, so every existing facilitator, spend-cap and receipt check works unmodified. |
 | 2 | Pin down redemption wiring: what is a quote id bound to, is it single-use, and how does a stale/used id behave? Silently charging list price on a stale id is a footgun. | §7.4, §7.5 | New normative text. A quote id is bound to `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` and carries that binding in `agreement.boundTo`. Settlement is idempotent under the x402 `payment-identifier` extension. A stale, unknown or exhausted quote id returns a **fresh 402 that still carries the negotiation advertisement** plus a `reason`, never a silent fallback to list price. |
@@ -22,6 +24,12 @@ executable check in `reference/`.
 
 Nothing in 0.2 changes the shape of the 402 challenge or the three decision
 outcomes. Existing clients that ignore `extensions["negotiation"]` are unaffected.
+
+**0.3 (2026-12-16)** adds two things on top of 0.2: a correction (the 2026-12-15 commenter
+is a community contributor with `author_association: CONTRIBUTOR`, not a maintainer) and
+the advisory `agreementId` echo inside `PaymentPayload.extensions` with its
+`409 quote_binding_mismatch` / `402 invalid_payment` rules (§7.3). The reference
+implementation and `test_flow.py` cover the echo; the three suites now run 89 checks.
 
 ---
 
@@ -544,6 +552,23 @@ Because the client would have to *guess* the amount before paying: `PaymentPaylo
 must match `accepts[].amount`, and a client that pays 8000 against a 12000 challenge is
 simply underpaying. Re-quoting is the only way to keep `exact` semantics intact.
 
+**The quote id MAY be echoed in `PaymentPayload.extensions.negotiation.info.agreementId`
+(advisory).** The echo is an audit aid: a facilitator, receipt writer or auditor can
+learn which agreement a settlement belongs to from the payment artifact alone, without
+seeing the request headers. It is **not** a price selector:
+
+- the `X402-Negotiation-Id` request header is authoritative; it is read before the
+  client builds the payload and it decides `accepts[].amount`;
+- a payload echo that disagrees with the header MUST be refused with
+  `409 quote_binding_mismatch` (an agreement whose id was swapped in flight is an
+  attempt to attribute a settlement to a different quote);
+- an echo with no header MUST NOT be honoured as a price selector — the request is
+  priced at the list price and a payment built for the negotiated amount is simply
+  underpaying, so it is refused with `402 invalid_payment`.
+
+A server that ignores the echo altogether is still conformant: it loses auditability,
+not correctness.
+
 ### 7.4 What a quote id is bound to
 
 A quote id is a bearer capability: whoever holds it can consume the agreement's remaining
@@ -799,13 +824,15 @@ v0.2 ships the middle ground and does not claim it is sufficient.
 
 ### 11.3 Questions for maintainers (updated for v0.2)
 
-Question 1 from v0.1 was asked and answered by a maintainer on 2026-12-15: the extension
-form is preferred, with the negotiated price reduced to `accepts[].amount` at the 402
-door. v0.2 implements exactly that and makes it normative (§7.1). The remaining questions:
+Question 1 from v0.1 was discussed in the 2026-12-15 issue comment by `minia2auk`
+(community contributor, not a maintainer): the extension form is preferred, with the
+negotiated price reduced to `accepts[].amount` at the 402 door. v0.2 implements exactly
+that and makes it normative (§7.1). The remaining questions:
 
-1. ~~Should this be an extension or a scheme?~~ **Answered 2026-12-15 — extension.** Does
-   the maintainer's answer extend to the optional Profile B (`ceiling`), or should v0.3
-   drop Profile B entirely and ship Profile A only?
+1. ~~Should this be an extension or a scheme?~~ **Answered by a community contributor on
+   2026-12-15 — extension.** Maintainer confirmation is still wanted. Does that answer
+   extend to the optional Profile B (`ceiling`), or should v0.3 drop Profile B entirely
+   and ship Profile A only?
 2. Profile A introduces one request header (`X402-Negotiation-Id`) and a re-quote round trip.
    Is that preferable to Profile B's approach of reusing `upto`/`batch-settlement` caps, given
    that Profile B forces the client to authorize the list price?
@@ -867,6 +894,8 @@ implements:
 - `POST /v1/negotiate` with EIP-712 verification, nonce tracking, rate limiting, and all
   three decisions;
 - Profile A redemption via `X402-Negotiation-Id`, with `callsRemaining` accounting;
+- advisory `agreementId` echo in `PaymentPayload.extensions.negotiation.info`, with a
+  `409 quote_binding_mismatch` when header and payload disagree;
 - quote-id binding (`boundTo`) with `409 quote_binding_mismatch` on mismatch;
 - fresh-402 handling for stale, unknown and exhausted quote ids, carrying `info.reason`;
 - settlement idempotency keyed on the x402 `payment-identifier`, evaluated **before** the
@@ -880,7 +909,7 @@ implements:
 
 | Command | What it proves |
 | --- | --- |
-| `python reference/test_flow.py` | The full protocol surface: advertisement, all three decisions, schema validation of every response, signature and tamper rejection, nonce replay, rate limiting, foreign resources, Profile A re-quote, settlement, settlement replay, stale-quote fresh 402, offline verification of the signed quote, and payment-identifier idempotency. 37 checks. |
+| `python reference/test_flow.py` | The full protocol surface: advertisement, all three decisions, schema validation of every response, signature and tamper rejection, nonce replay, rate limiting, foreign resources, Profile A re-quote, settlement, settlement replay, stale-quote fresh 402, offline verification of the signed quote, payment-identifier idempotency, and the advisory `agreementId` echo (matching, conflicting, echo-only). 41 checks. |
 | `python reference/test_tier_scope.py` | That `tierScope` is behaviourally real: under `cumulative`, a buyer with settled history is priced differently from a fresh buyer making the identical offer, and under `commitment` both are priced identically. 9 checks. |
 | `python reference/test_schemas.py` | That the published JSON Schemas *enforce* the normative rules in this document — tier scope is mandatory when tiers are advertised, `tierWindow` is mandatory under `cumulative`, every decision carries a reason, `quotedOffer` is mandatory on `ACCEPT` and `COUNTER_OFFER`, its payload carries the signed quantity and an absolute `validUntil`, and no unsigned field can ride along. 39 checks. |
 
@@ -890,7 +919,7 @@ EIP-712 payloads, and assert against live HTTP responses.
 ```console
 $ python reference/test_flow.py
 ...
-37/37 checks passed
+41/41 checks passed
 
 $ python reference/test_tier_scope.py
 ...
@@ -962,4 +991,5 @@ than being silently charged 12000.
 | Version | Date | Change |
 | --- | --- | --- |
 | 0.1 | 2026-12-13 | Initial draft: advertisement, offer, decision, agreement, two redemption profiles, threat table, stated weaknesses. |
-| 0.2 | 2026-12-16 | Answers the four maintainer objections of 2026-12-15. Profile A made normative and a dedicated scheme ruled out (§7.1, §7.6). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Schemas and reference implementation updated; 85 executable checks across three suites now cover the new behaviour. |
+| 0.3 | 2026-12-16 | Corrects attribution of the 2026-12-15 comment (community contributor, not a maintainer). Specifies the advisory `agreementId` echo inside `PaymentPayload.extensions` and the `409 quote_binding_mismatch` / `402 invalid_payment` rules for it (§7.3); reference implementation and `test_flow.py` extended to 41 checks (89 across the three suites). Upstream-styled spec draft added at `upstream/extension-negotiation.md`. |
+| 0.2 | 2026-12-16 | Answers the four objections raised in the 2026-12-15 issue comment by `minia2auk` (community contributor, not a maintainer). Profile A made normative and a dedicated scheme ruled out (§7.1, §7.6). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Advisory `agreementId` echo in `PaymentPayload.extensions` specified (§7.3). Schemas and reference implementation updated; 89 executable checks across three suites now cover the new behaviour. |
