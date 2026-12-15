@@ -40,6 +40,18 @@
       },
       "maxItems": 32
     },
+    "tierScope": {
+      "type": "string",
+      "enum": ["commitment", "cumulative"],
+      "default": "commitment",
+      "description": "How tier eligibility is computed. 'commitment': a tier unlocks when the calls committed by the offer reach minCalls. 'cumulative': a tier unlocks when the buyer's calls SETTLED inside the accounting window, plus the calls committed by this offer, reach minCalls. The scope MUST be advertised, otherwise the tier is unenforceable in settlement and is only a marketing number."
+    },
+    "tierWindow": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 31536000,
+      "description": "Accounting window in seconds for 'cumulative' tierScope. Settled calls older than this are not counted. REQUIRED when tierScope is 'cumulative'."
+    },
     "expiresIn": {
       "type": "integer",
       "minimum": 1,
@@ -56,7 +68,26 @@
       "type": "integer",
       "minimum": 1,
       "description": "Upper bound on an offer's calls, to bound arithmetic and storage."
+    },
+    "reason": {
+      "type": "string",
+      "enum": ["unknown_agreement", "agreement_exhausted", "offer_expired"],
+      "description": "Present only when the 402 is a fresh challenge caused by a quote id that could not be honoured. The client MUST NOT treat the accompanying amount as the negotiated price."
+    },
+    "staleQuoteId": {
+      "type": "string",
+      "description": "The quote id that could not be honoured. Present only alongside 'reason'."
     }
   },
+  "allOf": [
+    {
+      "if": { "required": ["volumeTiers"] },
+      "then": { "required": ["tierScope"] }
+    },
+    {
+      "if": { "properties": { "tierScope": { "const": "cumulative" } }, "required": ["tierScope"] },
+      "then": { "required": ["tierWindow"] }
+    }
+  ],
   "additionalProperties": false
 }
