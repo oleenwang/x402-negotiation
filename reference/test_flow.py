@@ -143,6 +143,50 @@ def load_schema(name: str) -> dict:
     return json.loads((ROOT / "schema" / name).read_text(encoding="utf-8"))
 
 
+# The server-signed quote envelope. A buyer verifies this offline, with no
+# network access to the seller and no shared state.
+SERVER_OFFER_TYPES = {
+    "Offer": [
+        {"name": "version", "type": "uint256"},
+        {"name": "resourceUrl", "type": "string"},
+        {"name": "scheme", "type": "string"},
+        {"name": "network", "type": "string"},
+        {"name": "asset", "type": "string"},
+        {"name": "payTo", "type": "string"},
+        {"name": "amount", "type": "string"},
+        {"name": "calls", "type": "uint256"},
+        {"name": "validUntil", "type": "uint256"},
+    ],
+}
+
+
+def verify_offline(envelope: dict) -> str | None:
+    """Recover the signer of a server-signed quote without contacting the server."""
+    p = envelope.get("payload") or {}
+    sig = envelope.get("signature")
+    if not p or not sig:
+        return None
+    try:
+        encoded = encode_typed_data(
+            domain_data={"name": "x402 offer", "version": "1", "chainId": 1},
+            message_types=SERVER_OFFER_TYPES,
+            message_data={
+                "version": int(p["version"]),
+                "resourceUrl": p["resourceUrl"],
+                "scheme": p["scheme"],
+                "network": p["network"],
+                "asset": p["asset"],
+                "payTo": p["payTo"],
+                "amount": p["amount"],
+                "calls": int(p["calls"]),
+                "validUntil": int(p["validUntil"]),
+            },
+        )
+        return Account.recover_message(encoded, signature=sig)
+    except Exception:
+        return None
+
+
 def validate(schema_name: str, doc: dict) -> list[str]:
     v = Draft202012Validator(load_schema(schema_name))
     return [f"{'/'.join(map(str, e.path))}: {e.message}" for e in v.iter_errors(doc)]
@@ -286,10 +330,81 @@ def main() -> int:
         check("list price unchanged without an agreement",
               list_req.get("accepts", [{}])[0].get("amount") == "12000", "amount=12000")
 
-        # 11. Unknown agreement id.
-        st, unk, _ = http("GET", "/v1/text/extract", headers={"X402-Negotiation-Id": "agr_nope"})
-        check("unknown agreement -> 404", st == 404
-              and unk.get("error", {}).get("code") == "unknown_agreement", f"HTTP {st}")
+        # 11. Unknown agreement id -> fresh 402 carrying the advertisement, NOT a
+        #     silent fallback to the list price (README §7.4).
+        st, unk, hdrs_unk = http("GET", "/v1/text/extract", headers={"X402-Negotiation-Id": "agr_nope"})
+        unk_info = unk.get("extensions", {}).get("negotiation", {}).get("info", {})
+        check("unknown agreement -> 402 fresh challenge", st == 402, f"HTTP {st}")
+        check("fresh challenge names the stale quote reason",
+              unk_info.get("reason") == "unknown_agreement"
+              and unk_info.get("staleQuoteId") == "agr_nope", json.dumps(unk_info))
+        check("fresh challenge still advertises negotiation",
+              bool(unk_info.get("offerEndpoint")), json.dumps(unk_info))
+        errs = validate("negotiation-extension.schema.json", unk_info)
+        check("fresh challenge advertisement validates against schema", not errs, str(errs))
+
+        # 12. Reviewer point 3: the server-signed quote must be verifiable OFFLINE,
+        #     with an absolute validUntil, and must bind the committed quantity.
+        qo = dec.get("quotedOffer", {}).get("payload", {})
+        check("quotedOffer carries an absolute validUntil",
+              isinstance(qo.get("validUntil"), int) and qo["validUntil"] > int(time.time()),
+              f"validUntil={qo.get('validUntil')}")
+        check("quotedOffer binds the call count", qo.get("calls") == 5000, f"calls={qo.get('calls')}")
+        recovered = verify_offline(dec.get("quotedOffer", {}))
+        check("quotedOffer verifies offline against the server key", recovered is not None,
+              f"recovered={recovered}")
+        check("quotedOffer recovers to the advertised signing key",
+              (recovered or "").lower() == health.get("server_signing_key", "").lower(),
+              f"recovered={recovered} advertised={health.get('server_signing_key')}")
+        tampered_quote = json.loads(json.dumps(dec.get("quotedOffer", {})))
+        tampered_quote["payload"]["amount"] = "1"
+        tampered_recovered = verify_offline(tampered_quote)
+        check("tampered quotedOffer does NOT verify to the server key",
+              tampered_recovered is None
+              or tampered_recovered.lower() != health.get("server_signing_key", "").lower(),
+              f"recovered={tampered_recovered}")
+
+        # 13. Reviewer point 3: the counter-offer must be signed too, so a buyer can
+        #     verify the server's counter offline.
+        cq = dec2.get("quotedOffer", {}).get("payload", {})
+        check("counter-offer is server-signed with an absolute validUntil",
+              bool(dec2.get("quotedOffer", {}).get("signature"))
+              and isinstance(cq.get("validUntil"), int)
+              and cq.get("calls") == 5000, json.dumps(cq))
+        check("counter-offer verifies offline", verify_offline(dec2.get("quotedOffer", {})) is not None, "")
+
+        # 14. Reviewer point 2: settlement is idempotent under a payment-identifier,
+        #     so a client retry does not fail or consume a second call.
+        buyer_idem = Account.create()
+        offer_idem = make_offer(buyer_idem, calls=5000, unit="9000")
+        st, dec_idem, _ = http("POST", "/v1/negotiate", offer_idem)
+        agree_idem = dec_idem.get("agreement", {}).get("agreementId")
+        amount_idem = dec_idem.get("agreement", {}).get("unitAmount")
+        check("idempotency fixture negotiated successfully",
+              bool(agree_idem) and bool(amount_idem),
+              f"decision={dec_idem.get('decision')} reason={dec_idem.get('reason', {}).get('code')}")
+        pay_idem = make_payment(buyer_idem, int(amount_idem))
+        idem_headers = {"PAYMENT-SIGNATURE": pay_idem,
+                        "X402-Negotiation-Id": agree_idem,
+                        "X402-PAYMENT-IDENTIFIER": "idem-test-001"}
+        st1, r1, _ = http("POST", "/v1/text/extract", {"input": "doc"}, idem_headers)
+        st2, r2, _ = http("POST", "/v1/text/extract", {"input": "doc"}, idem_headers)
+        check("payment-identifier retry returns the original result",
+              st1 == 200 and st2 == 200 and r1 == r2, f"HTTP {st1}/{st2}")
+        check("payment-identifier retry does not consume a second call",
+              r1.get("negotiation", {}).get("callsRemaining")
+              == dec_idem.get("agreement", {}).get("calls") - 1,
+              f"remaining={r1.get('negotiation', {}).get('callsRemaining')}")
+
+        # 15. Reviewer point 4: the tier accounting scope must be advertised.
+        check("advertisement states the tier accounting scope",
+              info.get("tierScope") in ("commitment", "cumulative"), f"tierScope={info.get('tierScope')}")
+        if info.get("tierScope") == "cumulative":
+            check("cumulative scope advertises an accounting window",
+                  isinstance(info.get("tierWindow"), int), f"tierWindow={info.get('tierWindow')}")
+        else:
+            check("commitment scope needs no accounting window",
+                  "tierWindow" not in info, f"tierWindow={info.get('tierWindow')}")
 
     finally:
         proc.terminate()
