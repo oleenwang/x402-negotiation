@@ -8,31 +8,43 @@
       "network": "eip155:8453",
       "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
       "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
-      "buyer": "0xd1E629989aF6A47704DCF597387E1210323C2d83",
+      "buyer": "0xb4273a12f3472df380D2e65C0B4fdc3D394D0298",
       "calls": 5000,
       "unitAmount": "9000",
-      "expiresAt": 1797293963,
-      "nonce": "0x7c30fa70f243fb442648e735e735e4822b4365cf7cfd1432d5ba4b38140ffe58"
+      "expiresAt": 1797369528,
+      "nonce": "0xb598b193a3e200b47292ff964294d75d34b99c6a2c98a92ef061f08d42a6c1d1"
     },
-    "signature": "0xd3c49664dd232f297549cc3873019315a6b917aa63272a10910160e9f565230b39510b4937c782a182c7e99c64877bff0b8e92894897688add71b28cfad73efe1b"
+    "signature": "0xdf6ec3526f6720da5d1c17803db6a5bdb11036a4a5b94fbdfacedb40eede0fcb66ad5c8dbaa789f3609696af59d94528508c2a7292560083b2cbce5c8d6200e11b"
   },
   "response": {
     "version": 1,
     "decision": "ACCEPT",
-    "buyer": "0xd1E629989aF6A47704DCF597387E1210323C2d83",
+    "buyer": "0xb4273a12f3472df380D2e65C0B4fdc3D394D0298",
     "reason": {
       "code": "accepted_at_tier",
       "message": "9000 per call accepted for 5000 calls"
     },
     "agreement": {
-      "agreementId": "agr_vTvs8m2uM9L2Xr98pdpjYccZ",
+      "agreementId": "agr_tu5Kf1Rzvh011H1AsJBU",
       "resourceUrl": "https://api.example.com/v1/text/extract",
-      "buyer": "0xd1E629989aF6A47704DCF597387E1210323C2d83",
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      "buyer": "0xb4273a12f3472df380D2e65C0B4fdc3D394D0298",
       "unitAmount": "9000",
       "calls": 5000,
       "callsRemaining": 5000,
-      "validUntil": 1797294143,
-      "binding": "requote"
+      "validUntil": 1797369708,
+      "binding": "requote",
+      "boundTo": {
+        "resourceUrl": "https://api.example.com/v1/text/extract",
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+        "acceptIndex": 0
+      }
     },
     "quotedOffer": {
       "format": "eip712",
@@ -45,9 +57,10 @@
         "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
         "amount": "9000",
-        "validUntil": 1797294143
+        "calls": 5000,
+        "validUntil": 1797369708
       },
-      "signature": "0xadcbf6edd529e4359a328e90ed416d850bb54d73f71aa5d5f1dcd247286c8a163209307a66fc37ac27caa9fd95de6ce65d74a10e6a3c28d236e01ef690da7fa81b"
+      "signature": "0x418de8422b963fe6cccb3f24da7a8552d46b5bc6eddabe7cf51fdc39ccc3bd7c6a2311c31cbe53a6e28e5230d5fce5e959a2bab12a48f18c7ae8a6cb58fdc1c71c"
     }
   }
 }
