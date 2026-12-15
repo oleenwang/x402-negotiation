@@ -36,10 +36,21 @@ ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 PAY_TO = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
 LIST_AMOUNT = 12000
 FLOOR = 6000
-TIERS = [(1000, 9000), (10000, 7000)]
-MIN_CALLS = 100
+MIN_CALLS = int(os.environ.get("X402NEG_MIN_CALLS", "100"))
 MAX_CALLS = 100000
 EXPIRES_IN = 300
+# Tier ladder, as "minCalls:unitAmount" pairs, comma separated. Configurable so
+# the accounting-window behaviour can be exercised with a small ladder.
+TIERS = tuple(
+    (int(part.split(":")[0]), int(part.split(":")[1]))
+    for part in os.environ.get("X402NEG_TIERS", "1000:9000,10000:7000").split(",")
+)
+# Tier accounting mode. "commitment" (default): a tier is unlocked by the `calls`
+# the buyer commits to in this offer. "cumulative": a tier is unlocked by the buyer's
+# SETTLED calls inside the accounting window, plus the calls committed by this offer.
+# See README §4.4 — the mode must be advertised, otherwise the tier is a marketing number.
+TIER_SCOPE = os.environ.get("X402NEG_TIER_SCOPE", "commitment")
+TIER_WINDOW = int(os.environ.get("X402NEG_TIER_WINDOW", "86400"))
 # Production advertisement MUST be https (see schema). The local demo still serves
 # plain http, so the advertised URL is decoupled from the listen address.
 PUBLIC_BASE = os.environ.get("X402NEG_PUBLIC_BASE", "https://api.example.com")
@@ -72,12 +83,27 @@ SEEN_NONCES: dict[tuple[str, str], float] = {}
 OFFER_LOG: dict[str, list[float]] = {}
 AGREEMENTS: dict[str, dict] = {}
 USED_PAYMENT_NONCES: set[str] = set()
+# Settlement idempotency: a retry of the SAME logical settlement (same
+# payment-identifier) must not be rejected as a replay, and must not consume a
+# second call from the agreement. See README §7.5.
+PAYMENT_IDENTIFIERS: dict[str, dict] = {}
+# Settled (not merely committed) calls per buyer, for cumulative tier scope.
+# Each entry is a (timestamp, calls) pair so the accounting window can be applied.
+SETTLED_CALLS: dict[str, list[tuple[float, int]]] = {}
 SERVER_KEY = Account.create()
 
 
 # --- helpers ---------------------------------------------------------------
 def now() -> int:
     return int(time.time())
+
+
+def settled_calls(buyer: str) -> int:
+    """Calls this buyer has actually settled inside the accounting window."""
+    cutoff = time.time() - TIER_WINDOW
+    with LOCK:
+        entries = [c for ts, c in SETTLED_CALLS.get(buyer.lower(), []) if ts >= cutoff]
+    return sum(entries)
 
 
 def tier_price(calls: int) -> tuple[int, str]:
@@ -89,8 +115,19 @@ def tier_price(calls: int) -> tuple[int, str]:
     return p, f"tier_{m}"
 
 
+def effective_volume(buyer: str, offered_calls: int) -> int:
+    """Volume used for tier lookup, per the advertised tierScope.
+
+    commitment: only the calls this offer commits to.
+    cumulative: the buyer's calls settled in the window, plus this offer's calls.
+    """
+    if TIER_SCOPE == "cumulative":
+        return settled_calls(buyer) + offered_calls
+    return offered_calls
+
+
 def negotiation_info(base: str) -> dict:
-    return {
+    info = {
         "version": 1,
         "offerEndpoint": f"{PUBLIC_BASE}/v1/negotiate",
         "acceptIndex": 0,
@@ -100,6 +137,13 @@ def negotiation_info(base: str) -> dict:
         "formats": ["eip712"],
         "maxCalls": MAX_CALLS,
     }
+    # The tier accounting rule must be visible in the advertisement, otherwise a
+    # tier is unenforceable in settlement and becomes a marketing number.
+    info["tierScope"] = TIER_SCOPE
+    if TIER_SCOPE == "cumulative":
+        info["tierWindow"] = TIER_WINDOW
+    return info
+
 
 
 def payment_required(base: str, amount: int, agreement: dict | None = None) -> dict:
@@ -166,7 +210,16 @@ def verify_offer(sig_hex: str, payload: dict) -> str | None:
         return None
 
 
-def sign_quoted_offer(payload: dict, amount: str, valid_until: int) -> dict:
+def sign_quoted_offer(payload: dict, amount: str, valid_until: int, calls: int) -> dict:
+    """Signed, self-contained terms envelope.
+
+    Uses an absolute `validUntil` (not a relative TTL) so the artifact stays
+    verifiable offline, across retries and across processes, without needing to
+    trust the verifier's clock offset relative to the issuer. Binds
+    resourceUrl/scheme/network/asset/payTo AND the committed call count, so a
+    signed quote cannot be replayed against a different merchant entry or
+    resource, nor have its quantity altered in flight.
+    """
     offer_payload = {
         "version": 1,
         "resourceUrl": payload["resourceUrl"],
@@ -175,6 +228,7 @@ def sign_quoted_offer(payload: dict, amount: str, valid_until: int) -> dict:
         "asset": payload["asset"],
         "payTo": payload["payTo"],
         "amount": amount,
+        "calls": calls,
         "validUntil": valid_until,
     }
     signed = Account.sign_typed_data(
@@ -189,6 +243,7 @@ def sign_quoted_offer(payload: dict, amount: str, valid_until: int) -> dict:
                 {"name": "asset", "type": "string"},
                 {"name": "payTo", "type": "string"},
                 {"name": "amount", "type": "string"},
+                {"name": "calls", "type": "uint256"},
                 {"name": "validUntil", "type": "uint256"},
             ],
         },
@@ -200,6 +255,53 @@ def sign_quoted_offer(payload: dict, amount: str, valid_until: int) -> dict:
         "payload": offer_payload,
         "signature": signed.signature.to_0x_hex(),
     }
+
+
+OFFER_TYPES = {
+    "Offer": [
+        {"name": "version", "type": "uint256"},
+        {"name": "resourceUrl", "type": "string"},
+        {"name": "scheme", "type": "string"},
+        {"name": "network", "type": "string"},
+        {"name": "asset", "type": "string"},
+        {"name": "payTo", "type": "string"},
+        {"name": "amount", "type": "string"},
+        {"name": "calls", "type": "uint256"},
+        {"name": "validUntil", "type": "uint256"},
+    ],
+}
+
+
+def verify_server_offer(envelope: dict) -> str | None:
+    """Verify a server-signed quote envelope offline.
+
+    Returns the recovered signer address, or None if the envelope does not
+    verify. This is what a buyer runs before it treats a counter-offer or an
+    accepted quote as binding, and it needs no network access to the seller.
+    """
+    p = envelope.get("payload") or {}
+    sig = envelope.get("signature")
+    if not p or not sig:
+        return None
+    try:
+        encoded = encode_typed_data(
+            domain_data={"name": "x402 offer", "version": "1", "chainId": 1},
+            message_types=OFFER_TYPES,
+            message_data={
+                "version": int(p["version"]),
+                "resourceUrl": p["resourceUrl"],
+                "scheme": p["scheme"],
+                "network": p["network"],
+                "asset": p["asset"],
+                "payTo": p["payTo"],
+                "amount": p["amount"],
+                "calls": int(p["calls"]),
+                "validUntil": int(p["validUntil"]),
+            },
+        )
+        return Account.recover_message(encoded, signature=sig)
+    except Exception:
+        return None
 
 
 def err(status: int, code: str, message: str, **extra) -> tuple[int, dict]:
@@ -269,17 +371,31 @@ def decide(payload: dict) -> tuple[int, dict]:
             },
         }
 
-    floor_at_volume, why = tier_price(calls)
+    floor_at_volume, why = tier_price(effective_volume(payload["buyer"], calls))
     if unit >= floor_at_volume:
         agreement = {
             "agreementId": "agr_" + secrets.token_urlsafe(18).replace("-", "").replace("_", "")[:24],
             "resourceUrl": payload["resourceUrl"],
+            "scheme": payload["scheme"],
+            "network": payload["network"],
+            "asset": payload["asset"],
+            "payTo": payload["payTo"],
             "buyer": payload["buyer"],
             "unitAmount": str(unit),
             "calls": calls,
             "callsRemaining": calls,
             "validUntil": now() + EXPIRES_IN,
             "binding": "requote",
+            # What the quote id is bound to, so it cannot be replayed against a
+            # different resource/merchant entry (README §7.4).
+            "boundTo": {
+                "resourceUrl": payload["resourceUrl"],
+                "scheme": payload["scheme"],
+                "network": payload["network"],
+                "asset": payload["asset"],
+                "payTo": payload["payTo"],
+                "acceptIndex": 0,
+            },
         }
         with LOCK:
             AGREEMENTS[agreement["agreementId"]] = dict(agreement)
@@ -292,11 +408,12 @@ def decide(payload: dict) -> tuple[int, dict]:
                 "message": f"{unit} per call accepted for {calls} calls",
             },
             "agreement": agreement,
-            "quotedOffer": sign_quoted_offer(payload, str(unit), agreement["validUntil"]),
+            "quotedOffer": sign_quoted_offer(payload, str(unit), agreement["validUntil"], calls),
         }
 
     # Counter at the midpoint, rounded up, never below the floor.
     target = max(FLOOR, min(floor_at_volume, (unit + floor_at_volume + 1) // 2))
+    valid_until = now() + EXPIRES_IN
     return 200, {
         "version": 1,
         "decision": "COUNTER_OFFER",
@@ -306,7 +423,11 @@ def decide(payload: dict) -> tuple[int, dict]:
             "message": f"{unit} is below the {floor_at_volume} price for {calls} calls",
             "details": {"tierPrice": str(floor_at_volume), "tierBasis": why},
         },
-        "counter": {"unitAmount": str(target), "calls": calls, "validUntil": now() + EXPIRES_IN},
+        "counter": {"unitAmount": str(target), "calls": calls, "validUntil": valid_until},
+        # The counter is signed with the same standalone envelope as an accepted
+        # quote, so the buyer can verify the server's terms offline and cannot be
+        # walked into a different price by a tampered response.
+        "quotedOffer": sign_quoted_offer(payload, str(target), valid_until, calls=calls),
     }
 
 
@@ -416,6 +537,18 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": {"code": "not_found", "message": self.path}})
 
     # -- handlers ---------------------------------------------------------
+    def _fresh_challenge(self, reason: str, agree_id: str):
+        """Fresh 402 carrying the negotiation advertisement.
+
+        Used when a quote id cannot be honoured (unknown, exhausted, expired).
+        The client is told why, and given a live endpoint to re-negotiate, instead
+        of being silently charged the list price or given an opaque 4xx.
+        """
+        body = payment_required(RESOURCE_URL, LIST_AMOUNT)
+        body["extensions"]["negotiation"]["info"]["reason"] = reason
+        body["extensions"]["negotiation"]["info"]["staleQuoteId"] = agree_id
+        return self._send(402, body)
+
     def resource(self):
         agreement = None
         agree_id = self.headers.get("X402-Negotiation-Id")
@@ -424,11 +557,20 @@ class Handler(BaseHTTPRequestHandler):
                 a = AGREEMENTS.get(agree_id)
                 agreement = dict(a) if a else None
             if agreement is None:
-                return self._send(404, {"error": {"code": "unknown_agreement", "message": agree_id}})
+                # A stale or unknown quote id MUST NOT silently fall back to the list
+                # price: the client would think it negotiated. Answer with a fresh 402
+                # that carries the negotiation advertisement, so it can re-negotiate.
+                return self._fresh_challenge("unknown_agreement", agree_id)
             if agreement["callsRemaining"] <= 0:
-                return self._send(409, {"error": {"code": "duplicate_nonce", "message": "agreement exhausted"}})
+                return self._fresh_challenge("agreement_exhausted", agree_id)
             if agreement["validUntil"] < now():
-                return self._send(409, {"error": {"code": "offer_expired", "message": "agreement expired"}})
+                return self._fresh_challenge("offer_expired", agree_id)
+            # The quote id is bound to the (resource, merchant entry) it was issued
+            # for. A quote presented against different terms must be refused.
+            bound = agreement.get("boundTo") or {}
+            if (bound.get("payTo"), bound.get("asset"), bound.get("network")) != (PAY_TO, ASSET, NETWORK):
+                return self._send(409, {"error": {"code": "quote_binding_mismatch",
+                                                  "message": "quote id was issued for different terms"}})
             amount = int(agreement["unitAmount"])
         else:
             amount = LIST_AMOUNT
@@ -443,6 +585,21 @@ class Handler(BaseHTTPRequestHandler):
                 ).decode()},
             )
 
+        # Idempotency: the x402 payment-identifier extension names the logical
+        # settlement. A retry of the same identifier returns the original result
+        # instead of consuming a second call from the agreement or being rejected
+        # as a nonce replay. This MUST be evaluated before the nonce replay
+        # check, because a legitimate retry reuses the same nonce.
+        pay_id = self.headers.get("X402-PAYMENT-IDENTIFIER")
+        if pay_id:
+            with LOCK:
+                prior = PAYMENT_IDENTIFIERS.get(pay_id)
+            if prior is not None:
+                if prior["amount"] != amount:
+                    return self._send(409, {"error": {"code": "payment_identifier_conflict",
+                                                      "message": "payment-identifier reused with a different amount"}})
+                return self._send(200, prior["response"])
+
         ok, detail = verify_payment(pay_sig, amount)
         if not ok:
             return self._send(402, {"error": {"code": "invalid_payment", "message": detail}})
@@ -452,20 +609,24 @@ class Handler(BaseHTTPRequestHandler):
                 live = AGREEMENTS[agreement["agreementId"]]
                 live["callsRemaining"] = max(0, live["callsRemaining"] - 1)
                 remaining = live["callsRemaining"]
+            # Record the settled call so cumulative tier scope can account for it.
+            with LOCK:
+                SETTLED_CALLS.setdefault(agreement["buyer"].lower(), []).append((time.time(), 1))
         else:
             remaining = None
-        return self._send(
-            200,
-            {
-                "result": {"extracted": {"fields": 3, "confidence": 0.94}},
-                "paid": {"amount": str(amount), "payer": detail},
-                "settlement": "not_executed_reference_implementation",
-                "negotiation": None if remaining is None else {
-                    "agreementId": agreement["agreementId"],
-                    "callsRemaining": remaining,
-                },
+        response = {
+            "result": {"extracted": {"fields": 3, "confidence": 0.94}},
+            "paid": {"amount": str(amount), "payer": detail},
+            "settlement": "not_executed_reference_implementation",
+            "negotiation": None if remaining is None else {
+                "agreementId": agreement["agreementId"],
+                "callsRemaining": remaining,
             },
-        )
+        }
+        if pay_id:
+            with LOCK:
+                PAYMENT_IDENTIFIERS[pay_id] = {"amount": amount, "response": response}
+        return self._send(200, response)
 
     def negotiate(self):
         try:
