@@ -41,7 +41,7 @@ The general rule that 0.5 adds to the document is stated in §7.5 and §10.1:
 > Any path that returns a previously produced result MUST be gated on the identity
 > recovered from a verified authorization, not on the knowledge of an identifier.
 
-### 0.2 — changes and where they came from
+### 0.4 — three implementation defects found in the 2026-12-15T21:52Z review
 
 | # | Defect found in `reference/server.py` (minia2auk, 2026-12-16, community contributor) | Where it is answered | What changed |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ Nothing in 0.4 changes the shape of the 402 challenge, the wire formats, or the 
 decision outcomes. Existing clients that ignore `extensions["negotiation"]` are
 unaffected.
 
-### 0.2 — changes and where they came from
+### 0.2 — four design objections (reviewed 2026-12-15T02:00Z)
 
 | # | Objection (minia2auk, 2026-12-15, community contributor) | Where it is answered | What changed |
 | --- | --- | --- | --- |
@@ -1068,7 +1068,9 @@ implements:
 | `python reference/test_idempotency_binding.py` | That the fourth defect fixed in 0.5 stays fixed: the idempotency record is bound to its payer. A different payer replaying the identifier is refused with `409 payment_identifier_payer_mismatch`; an unverifiable signature is refused with `402 invalid_payment`; the legitimate payer still receives the original result and consumes no extra call. Fails 3 of 7 checks against the 0.4 implementation. 7 checks. |
 
 All five suites are self-contained: they start the server on a spare port, sign real
-EIP-712 payloads, and assert against live HTTP responses.
+EIP-712 payloads, and assert against live HTTP responses. `test_flow.py` asks the OS for
+an ephemeral free port by default (override with `X402NEG_PORT`), so it cannot attach to a
+reference server already listening on 8767 and inherit its in-memory state.
 
 ```console
 $ python reference/test_flow.py

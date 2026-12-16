@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -24,8 +25,19 @@ from eth_account import Account
 from eth_account.messages import encode_typed_data
 from jsonschema import Draft202012Validator
 
+
+def _free_port() -> int:
+    """Ask the OS for a currently unused loopback port (spare, never 8767)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 ROOT = Path(__file__).resolve().parent.parent
-PORT = int(os.environ.get("X402NEG_PORT", "8767"))
+# An ephemeral free port by default: a fixed default (8767) silently attached this
+# suite to a reference server already running as a service, whose in-memory state
+# (payment-identifier records) made the idempotency checks fail on the second run.
+PORT = int(os.environ.get("X402NEG_PORT", str(_free_port())))
 BASE = f"http://127.0.0.1:{PORT}"
 
 RESOURCE_URL = "https://api.example.com/v1/text/extract"
