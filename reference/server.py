@@ -673,19 +673,33 @@ class Handler(BaseHTTPRequestHandler):
         # instead of consuming a second call from the agreement or being rejected
         # as a nonce replay. This MUST be evaluated before the nonce replay
         # check, because a legitimate retry reuses the same nonce.
+        #
+        # The idempotency record is bound to the payer that produced it
+        # (README §7.5). The amount is compared first, because a conflict on the
+        # amount grants nothing and must stay a 409; the payer is compared only
+        # AFTER the payment signature has been verified, because the payer is
+        # the address RECOVERED from that signature. Returning the cached
+        # response before verifying the signature would make the identifier a
+        # bearer capability: anybody who learned the identifier value and the
+        # amount would receive the original settlement result for free.
         pay_id = self.headers.get("X402-PAYMENT-IDENTIFIER")
+        prior = None
         if pay_id:
             with LOCK:
                 prior = PAYMENT_IDENTIFIERS.get(pay_id)
-            if prior is not None:
-                if prior["amount"] != amount:
-                    return self._send(409, {"error": {"code": "payment_identifier_conflict",
-                                                      "message": "payment-identifier reused with a different amount"}})
-                return self._send(200, prior["response"])
+            if prior is not None and prior["amount"] != amount:
+                return self._send(409, {"error": {"code": "payment_identifier_conflict",
+                                                  "message": "payment-identifier reused with a different amount"}})
 
         ok, reason, signer, nonce = verify_payment(pay_sig, amount)
         if not ok:
             return self._send(402, {"error": {"code": "invalid_payment", "message": reason}})
+
+        if pay_id and prior is not None:
+            if prior["payer"].lower() != signer.lower():
+                return self._send(409, {"error": {"code": "payment_identifier_payer_mismatch",
+                                                  "message": "payment-identifier is bound to a different payer"}})
+            return self._send(200, prior["response"])
 
         # --- atomic commit -------------------------------------------------
         # Everything that must not happen twice happens in ONE critical
@@ -709,6 +723,12 @@ class Handler(BaseHTTPRequestHandler):
                     if prior["amount"] != amount:
                         conflict = (409, "payment_identifier_conflict",
                                     "payment-identifier reused with a different amount")
+                    elif prior["payer"].lower() != signer.lower():
+                        # The record belongs to a different payer. The signer is
+                        # the address recovered from the verified authorization,
+                        # so this comparison is meaningful (README §7.5).
+                        conflict = (409, "payment_identifier_payer_mismatch",
+                                    "payment-identifier is bound to a different payer")
                     else:
                         response = prior["response"]
 
@@ -753,7 +773,11 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 }
                 if pay_id:
-                    PAYMENT_IDENTIFIERS[pay_id] = {"amount": amount, "response": response}
+                    # The record is bound to the payer that produced it, so the
+                    # cached response is only ever returned to that payer
+                    # (README §7.5).
+                    PAYMENT_IDENTIFIERS[pay_id] = {"amount": amount, "payer": signer,
+                                                   "response": response}
 
         if conflict is not None:
             status, code, message = conflict

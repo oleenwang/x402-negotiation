@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "x402 negotiation extension — reference server",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Reference implementation used to validate the draft negotiation extension. Settlement is not executed; payments are verified and dropped."
   },
   "servers": [{ "url": "http://127.0.0.1:8767" }],

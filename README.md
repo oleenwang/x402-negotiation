@@ -2,11 +2,11 @@
 
 **Status:** Draft / discussion proposal. Not an x402 specification.
 **Target:** `x402-foundation/x402`, `specs/extensions/` (as `extension-negotiation.md`) if accepted.
-**Version:** 0.4 (2026-12-16) — supersedes 0.3, 0.2 (2026-12-16) and 0.1 (2026-12-13)
+**Version:** 0.5 (2026-12-16) — supersedes 0.4, 0.3, 0.2 (2026-12-16) and 0.1 (2026-12-13)
 
 ---
 
-## 0. Changes in 0.4, and where they came from
+## 0. Changes in 0.5, and where they came from
 
 Version 0.1 was posted as [`x402-foundation/x402#4710`](https://github.com/x402-foundation/x402/issues/4710).
 On 2026-12-15, `minia2auk` (GitHub `author_association: CONTRIBUTOR` — a community
@@ -19,6 +19,29 @@ On 2026-12-16, the same commenter returned with a review of the **reference
 implementation** and found three concrete defects in it — places where the code did
 not do what the 0.2 text said it should. All three are fixed in 0.4, each with a
 regression test that fails against the previous implementation.
+
+### 0.1 — the fourth defect, found in the 2026-12-16T01:07Z review
+
+After 0.4 was published, the same reviewer returned with a **fourth** defect, in the
+settlement idempotency path. It is the same class as defect #1 and it is worth stating
+plainly, because the pattern is the point:
+
+| # | Defect | Where it is answered | What changed |
+| --- | --- | --- | --- |
+| 4 | **The `payment-identifier` idempotency fast path was a bearer door.** The cached response was returned *before* the payment signature was verified, so anyone who learned the identifier value and the amount received the original settlement result without paying. | §7.5 | The idempotency record now carries the `payer` that produced it. The server verifies the payment authorization **first**, recovers the payer from the signature, and only returns the cached response when that payer matches. A replay by a different payer is refused with `409 payment_identifier_payer_mismatch`; an unverifiable signature is refused with `402 invalid_payment`. |
+
+The defect was reproduced against the 0.4 implementation before it was fixed, not
+assumed: `reference/test_idempotency_binding.py` fails **3 of 7** checks on the 0.4
+code (a different payer and an unverifiable signature both received the cached `200`)
+and passes 7 of 7 on 0.5.
+
+The general rule that 0.5 adds to the document is stated in §7.5 and §10.1:
+
+> **A cached settlement result is a per-payer right, not a bearer capability.**
+> Any path that returns a previously produced result MUST be gated on the identity
+> recovered from a verified authorization, not on the knowledge of an identifier.
+
+### 0.2 — changes and where they came from
 
 | # | Defect found in `reference/server.py` (minia2auk, 2026-12-16, community contributor) | Where it is answered | What changed |
 | --- | --- | --- | --- |
@@ -671,14 +694,47 @@ already sent MUST NOT be charged twice, and MUST NOT be told it is underpaying. 
 supports this extension MUST use it, if present, as the idempotency key:
 
 - the first settlement with a given `payment-identifier` proceeds normally;
-- a repeat with the same `payment-identifier` and the same amount returns the original
-  result, including the original `callsRemaining`, and MUST NOT consume a second call;
+- a repeat with the same `payment-identifier`, the same amount **and the same payer**
+  returns the original result, including the original `callsRemaining`, and MUST NOT
+  consume a second call;
 - a repeat with the same `payment-identifier` but a *different* amount MUST be refused
-  with `409 payment_identifier_conflict`.
+  with `409 payment_identifier_conflict`;
+- a repeat with the same `payment-identifier` and the same amount but a *different payer*
+  MUST be refused with `409 payment_identifier_payer_mismatch`.
 
 A server MUST evaluate the idempotency check **before** the payment-nonce replay check,
 because a legitimate retry reuses the same authorization nonce. The reference implementation
 does exactly this.
+
+**Normative rule (the idempotency record is bound to its payer).** An idempotency record
+names a *logical settlement*, and a logical settlement belongs to one payer. A server MUST
+NOT return a previously produced settlement result to a request whose payer it has not
+established.
+
+Concretely, the payer of a request is the address **recovered from the verified payment
+authorization** — never a claim in a header, never the identifier itself. Therefore:
+
+1. The server MUST verify the payment authorization **before** returning a cached
+   result. A server MUST NOT short-circuit on an identifier match alone.
+2. The idempotency record MUST carry the payer that produced it, and the server MUST
+   compare the recovered payer against it.
+3. A mismatch MUST be refused. The refusal MUST be a `409` with
+   `payment_identifier_payer_mismatch`; it grants nothing, and it MUST NOT consume a
+   call, burn a nonce, or return any part of the cached result.
+4. A request whose authorization does not verify MUST be refused with
+   `402 invalid_payment`, whatever the identifier says.
+
+The failure this prevents is a free settlement. If the cached result is returned before
+the authorization is verified, the identifier behaves as a bearer capability: any party
+that learns the identifier value and the amount — from a log, a proxy, an error
+message, or another payment in the same batch — receives the original settlement result
+without paying for it. The server has then settled twice for one payment, and the
+second settlement was free.
+
+This is the same class of defect as the buyer-binding gap in §7.4, reached through a
+different door. The two rules are one rule: **an identifier is a key, not a
+credential.** §7.4 binds the quote id to a buyer; this section binds the settlement id
+to a payer.
 
 ### 7.6 Atomic settlement
 
@@ -785,6 +841,7 @@ State is server-local. Nothing is written onchain, and a facilitator has no part
 | `409` | `duplicate_nonce` | `(buyer, nonce)` already seen. |
 | `409` | `quote_binding_mismatch` | The quote id was issued for a different `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` than the entry being served (§7.4). |
 | `409` | `payment_identifier_conflict` | A `payment-identifier` was reused with a different amount (§7.5). |
+| `409` | `payment_identifier_payer_mismatch` | A `payment-identifier` was replayed by a payer other than the one the record is bound to (§7.5). |
 | `413` | `malformed_offer` | Request body too large. |
 | `415` | `unsupported_format` | `format` not in `info.formats`. |
 | `422` | `resource_not_negotiable` | The offer's `(resourceUrl, asset, payTo)` triple does not match a negotiable resource. |
@@ -847,7 +904,8 @@ most important compatibility property of the extension.
 | **Integer surprises** | `unitAmount` is a decimal string, not a number, exactly as in x402 core. `calls × unitAmount` MUST be computed in arbitrary precision and MUST be bounded by `maxCalls`. |
 | **Quote id replayed on another resource or merchant** | The agreement carries `boundTo`; the server MUST check it against the entry it is about to serve and refuse with `409 quote_binding_mismatch` (§7.4). |
 | **Stale quote silently charged at list price** | Forbidden. A stale/unknown/exhausted quote id produces a fresh `402` carrying the advertisement and `info.reason`, so the client can see that the negotiation did not apply (§7.5). |
-| **Retried settlement charged twice** | Settlement is keyed by the x402 `payment-identifier`; a repeat with the same identifier and amount returns the original result and consumes no additional call (§7.5). |
+| **Retried settlement charged twice** | Settlement is keyed by the x402 `payment-identifier`; a repeat with the same identifier, amount and payer returns the original result and consumes no additional call (§7.5). |
+| **Free settlement via a leaked identifier** | The idempotency record is bound to the payer recovered from the verified authorization. A cached result is returned only to that payer; a different payer or an unverifiable signature is refused (§7.5). An identifier is a key, not a credential. |
 | **Tampered server counter-offer** | The counter is returned in the same signed `quotedOffer` envelope as an accepted quote, binding `amount` and `calls`. A client MUST verify before accepting. |
 | **Volume splitting to unlock a tier** | Acknowledged, not solved. `cumulative` scope is the server's counter per buyer identity; a buyer MAY split identities to defeat it. `commitment` scope exists because it is immune to this (§4.4, §11.1). |
 
@@ -1006,8 +1064,9 @@ implements:
 | `python reference/test_tier_scope.py` | That `tierScope` is behaviourally real: under `cumulative`, a buyer with settled history is priced differently from a fresh buyer making the identical offer, and under `commitment` both are priced identically. 9 checks. |
 | `python reference/test_schemas.py` | That the published JSON Schemas *enforce* the normative rules in this document — tier scope is mandatory when tiers are advertised, `tierWindow` is mandatory under `cumulative`, every decision carries a reason, `quotedOffer` is mandatory on `ACCEPT` and `COUNTER_OFFER`, its payload carries the signed quantity and an absolute `validUntil`, and no unsigned field can ride along. 39 checks. |
 | `python reference/test_binding.py` | That the three defects fixed in 0.4 stay fixed: a different payer cannot redeem another buyer's quote id, and a refusal consumes neither a call nor the nonce; each of the six `boundTo` fields is compared, with a negative row per field; concurrent redemptions of the last remaining call produce exactly one `200`; and concurrent retries of one `payment-identifier` consume exactly one call. 19 checks. |
+| `python reference/test_idempotency_binding.py` | That the fourth defect fixed in 0.5 stays fixed: the idempotency record is bound to its payer. A different payer replaying the identifier is refused with `409 payment_identifier_payer_mismatch`; an unverifiable signature is refused with `402 invalid_payment`; the legitimate payer still receives the original result and consumes no extra call. Fails 3 of 7 checks against the 0.4 implementation. 7 checks. |
 
-All four suites are self-contained: they start the server on a spare port, sign real
+All five suites are self-contained: they start the server on a spare port, sign real
 EIP-712 payloads, and assert against live HTTP responses.
 
 ```console
@@ -1026,7 +1085,17 @@ $ python reference/test_schemas.py
 $ python reference/test_binding.py
 ...
 19/19 checks passed
+
+$ python reference/test_idempotency_binding.py
+...
+7/7 checks passed
 ```
+
+**The 0.5 fix was verified against the previous implementation, not assumed.**
+`reference/test_idempotency_binding.py` was run against the 0.4 `reference/server.py`
+before the fix and failed 3 of 7 checks: a different payer replaying the identifier
+received the cached `200` (HTTP 200, `payment_identifier_payer_mismatch` absent), and so
+did a request carrying an unverifiable signature. Against 0.5 all 7 pass.
 
 **The 0.4 fixes were verified against the previous implementation, not assumed.**
 Restoring the pre-fix `reference/server.py` and running the new suite against it fails
@@ -1097,4 +1166,5 @@ than being silently charged 12000.
 | 0.1 | 2026-12-13 | Initial draft: advertisement, offer, decision, agreement, two redemption profiles, threat table, stated weaknesses. |
 | 0.3 | 2026-12-16 | Corrects attribution of the 2026-12-15 comment (community contributor, not a maintainer). Specifies the advisory `agreementId` echo inside `PaymentPayload.extensions` and the `409 quote_binding_mismatch` / `402 invalid_payment` rules for it (§7.3); reference implementation and `test_flow.py` extended to 41 checks (89 across the three suites). Upstream-styled spec draft added at `upstream/extension-negotiation.md`. |
 | 0.2 | 2026-12-16 | Answers the four objections raised in the 2026-12-15 issue comment by `minia2auk` (community contributor, not a maintainer). Profile A made normative and a dedicated scheme ruled out (§7.1, §7.7). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Advisory `agreementId` echo in `PaymentPayload.extensions` specified (§7.3). Schemas and reference implementation updated; 89 executable checks across three suites now cover the new behaviour. |
+| 0.5 | 2026-12-16 | Fixes the fourth implementation defect, reported against the reference implementation by `minia2auk` in the 2026-12-16T01:07Z comment on [#4710](https://github.com/x402-foundation/x402/issues/4710) (community contributor, not a maintainer): **the `payment-identifier` idempotency fast path returned the cached settlement result before the payment authorization was verified**, making the identifier a bearer capability — anyone who learned the identifier value and the amount received the original settlement result without paying. The idempotency record now carries the `payer` that produced it; the authorization is verified first, the payer is recovered from the signature, and the cached result is returned only to that payer. A different payer is refused with `409 payment_identifier_payer_mismatch`; an unverifiable signature is refused with `402 invalid_payment`. New normative text in §7.5 and a new threat row in §10.1; `reference/test_idempotency_binding.py` added with 7 checks that fail 3 of 7 against the 0.4 implementation (115 across the five suites). |
 | 0.4 | 2026-12-16 | Fixes three implementation defects reported against the reference implementation by `minia2auk` in the 2026-12-16 comment on [#4710](https://github.com/x402-foundation/x402/issues/4710) (community contributor, not a maintainer). (1) **Buyer binding was stated but not checked** — `boundTo` now carries `buyer`, and redemption compares the address *recovered from the payment signature* against `agreement.buyer`; a refusal consumes neither a call nor the nonce (§7.4). (2) **`boundTo` verification was narrower than the document** — all six binding fields are now compared, not three; a negative test row exists per field (§7.4). (3) **`callsRemaining`, nonce and idempotency were not atomic** — they are now committed in one critical section, so concurrent redemptions of the last call cannot both succeed (§7.6). New normative text in §7.4 and §7.6; `reference/test_binding.py` added with 19 checks covering all three defects (108 across the four suites). `boundTo` schema tightened to require all seven fields and reject extras. |
