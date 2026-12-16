@@ -4,14 +4,34 @@
   "title": "x402 negotiation decision",
   "description": "200 response body from an offerEndpoint. All three business outcomes use HTTP 200; 4xx is reserved for malformed, unauthenticated or abusive requests.",
   "type": "object",
-  "required": ["version", "decision", "reason", "buyer"],
+  "required": [
+    "version",
+    "decision",
+    "reason",
+    "buyer"
+  ],
   "properties": {
-    "version": { "type": "integer", "const": 1 },
-    "decision": { "enum": ["ACCEPT", "COUNTER_OFFER", "REJECT"] },
-    "buyer": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "decision": {
+      "enum": [
+        "ACCEPT",
+        "COUNTER_OFFER",
+        "REJECT"
+      ]
+    },
+    "buyer": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
     "reason": {
       "type": "object",
-      "required": ["code", "message"],
+      "required": [
+        "code",
+        "message"
+      ],
       "properties": {
         "code": {
           "enum": [
@@ -25,73 +45,202 @@
             "resource_not_negotiable"
           ]
         },
-        "message": { "type": "string" },
-        "details": { "type": "object" }
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        }
       },
       "additionalProperties": false
     },
     "agreement": {
       "type": "object",
-      "required": ["agreementId", "resourceUrl", "buyer", "unitAmount", "calls", "validUntil", "binding"],
+      "required": [
+        "agreementId",
+        "resourceUrl",
+        "buyer",
+        "unitAmount",
+        "calls",
+        "validUntil",
+        "binding"
+      ],
       "properties": {
-        "agreementId": { "type": "string", "pattern": "^agr_[0-9A-Za-z]{16,64}$" },
-        "resourceUrl": { "type": "string", "format": "uri" },
-        "scheme": { "type": "string" },
-        "network": { "type": "string" },
-        "asset": { "type": "string" },
-        "payTo": { "type": "string" },
-        "buyer": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
-        "unitAmount": { "type": "string", "pattern": "^[0-9]+$" },
-        "calls": { "type": "integer", "minimum": 1 },
-        "callsRemaining": { "type": "integer", "minimum": 0 },
-        "validUntil": { "type": "integer", "minimum": 1 },
-        "binding": { "enum": ["requote", "ceiling"] },
+        "agreementId": {
+          "type": "string",
+          "pattern": "^agr_[0-9A-Za-z]{16,64}$"
+        },
+        "resourceUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "scheme": {
+          "type": "string"
+        },
+        "network": {
+          "type": "string"
+        },
+        "asset": {
+          "type": "string"
+        },
+        "payTo": {
+          "type": "string"
+        },
+        "buyer": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "unitAmount": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "callsRemaining": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "validUntil": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding": {
+          "enum": [
+            "requote",
+            "ceiling"
+          ]
+        },
         "boundTo": {
           "type": "object",
-          "description": "The merchant entry this quote id is bound to. A quote presented against different terms MUST be refused, and the id MUST NOT be honoured against another resource or payTo.",
-          "required": ["resourceUrl", "payTo", "asset", "network"],
+          "description": "The merchant entry this quote id is bound to, plus the buyer it was issued to. A quote presented against different terms MUST be refused, and the id MUST NOT be honoured against another resource, another accept entry, another buyer, or another payTo. Every field listed here MUST be present: a binding that omits a field cannot be verified.",
+          "required": [
+            "resourceUrl",
+            "scheme",
+            "network",
+            "asset",
+            "payTo",
+            "acceptIndex",
+            "buyer"
+          ],
           "properties": {
-            "resourceUrl": { "type": "string" },
-            "scheme": { "type": "string" },
-            "network": { "type": "string" },
-            "asset": { "type": "string" },
-            "payTo": { "type": "string" },
-            "acceptIndex": { "type": "integer", "minimum": 0 }
-          }
+            "resourceUrl": {
+              "type": "string"
+            },
+            "scheme": {
+              "type": "string"
+            },
+            "network": {
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "payTo": {
+              "type": "string"
+            },
+            "acceptIndex": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "buyer": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{40}$",
+              "description": "The buyer the agreement was issued to. Redemption by a different payer MUST be refused."
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
     },
     "counter": {
       "type": "object",
-      "required": ["unitAmount", "calls", "validUntil"],
+      "required": [
+        "unitAmount",
+        "calls",
+        "validUntil"
+      ],
       "properties": {
-        "unitAmount": { "type": "string", "pattern": "^[0-9]+$" },
-        "calls": { "type": "integer", "minimum": 1 },
-        "validUntil": { "type": "integer", "minimum": 1 }
+        "unitAmount": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "validUntil": {
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "additionalProperties": false
     },
     "quotedOffer": {
       "type": "object",
       "description": "Standalone signed offer for the quoted unit price. Present on ACCEPT and COUNTER_OFFER. Uses an absolute validUntil so the artifact is verifiable offline across retries. Binds resourceUrl/scheme/network/asset/payTo and the call count.",
-      "required": ["format", "payload", "signature"],
+      "required": [
+        "format",
+        "payload",
+        "signature"
+      ],
       "properties": {
-        "format": { "enum": ["eip712", "jws"] },
-        "signature": { "type": "string" },
-        "acceptIndex": { "type": "integer", "minimum": 0 },
+        "format": {
+          "enum": [
+            "eip712",
+            "jws"
+          ]
+        },
+        "signature": {
+          "type": "string"
+        },
+        "acceptIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
         "payload": {
           "type": "object",
-          "required": ["version", "resourceUrl", "scheme", "network", "asset", "payTo", "amount", "calls", "validUntil"],
+          "required": [
+            "version",
+            "resourceUrl",
+            "scheme",
+            "network",
+            "asset",
+            "payTo",
+            "amount",
+            "calls",
+            "validUntil"
+          ],
           "properties": {
-            "version": { "type": "integer", "const": 1 },
-            "resourceUrl": { "type": "string" },
-            "scheme": { "type": "string" },
-            "network": { "type": "string" },
-            "asset": { "type": "string" },
-            "payTo": { "type": "string" },
-            "amount": { "type": "string", "pattern": "^[0-9]+$" },
-            "calls": { "type": "integer", "minimum": 1 },
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "resourceUrl": {
+              "type": "string"
+            },
+            "scheme": {
+              "type": "string"
+            },
+            "network": {
+              "type": "string"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "payTo": {
+              "type": "string"
+            },
+            "amount": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "calls": {
+              "type": "integer",
+              "minimum": 1
+            },
             "validUntil": {
               "type": "integer",
               "minimum": 1,
@@ -106,12 +255,40 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "decision": { "const": "ACCEPT" } }, "required": ["decision"] },
-      "then": { "required": ["agreement", "quotedOffer"] }
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "ACCEPT"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "agreement",
+          "quotedOffer"
+        ]
+      }
     },
     {
-      "if": { "properties": { "decision": { "const": "COUNTER_OFFER" } }, "required": ["decision"] },
-      "then": { "required": ["counter", "quotedOffer"] }
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "COUNTER_OFFER"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "required": [
+          "counter",
+          "quotedOffer"
+        ]
+      }
     }
   ]
 }

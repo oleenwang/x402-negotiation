@@ -8,18 +8,18 @@
       "network": "eip155:8453",
       "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
       "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
-      "buyer": "0xB05B793064003517A3628C4b9bc3D1Ec193a0A51",
+      "buyer": "0x43A0Ee4E4cfc4d5b7DD55d264BEa3ad0d616a848",
       "calls": 5000,
       "unitAmount": "8000",
-      "expiresAt": 1797369528,
-      "nonce": "0x0b1b382f781bc3b5c6421e92fb866cbe256b509f8d09f6c5d25b5a1b6475e5dc"
+      "expiresAt": 1797380980,
+      "nonce": "0x450a503744b8a856289a2f187ec9549172e20b27c27569f32aaa21db9fe2e9e0"
     },
-    "signature": "0x150e82c0027bb4c97b09e4c7ec5e10dbcf359230c607fcc46d7dfb50f8ec725e2e888c8cbf86e38d9eba689638a35c4712a9e88269aaa7aa4affc02150072e021b"
+    "signature": "0xc8f319e184c8d77a53c51e42fdf3779b63af8a513a8e14a7682f65f05d1fcf641d967aee13a7e4c78978bce8164b88e09593d2d2a486162409b859b72ab209441b"
   },
   "response": {
     "version": 1,
     "decision": "COUNTER_OFFER",
-    "buyer": "0xB05B793064003517A3628C4b9bc3D1Ec193a0A51",
+    "buyer": "0x43A0Ee4E4cfc4d5b7DD55d264BEa3ad0d616a848",
     "reason": {
       "code": "below_floor_for_volume",
       "message": "8000 is below the 9000 price for 5000 calls",
@@ -31,7 +31,7 @@
     "counter": {
       "unitAmount": "8500",
       "calls": 5000,
-      "validUntil": 1797369708
+      "validUntil": 1797381160
     },
     "quotedOffer": {
       "format": "eip712",
@@ -45,9 +45,9 @@
         "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
         "amount": "8500",
         "calls": 5000,
-        "validUntil": 1797369708
+        "validUntil": 1797381160
       },
-      "signature": "0xe3c5ad64e69995d4fdf812e6d22941be4777cf4daf3aa0bf23bf8b62ef4f2d011f7301b653baa905042e575bcaf72523edf295ba64ccf13df7bc6ebb94ce3c3c1c"
+      "signature": "0x48454da3aa3c3682c3d2525b5f3b836259736dbde770da2e53143729494a2f0030213425fe6f9cf6c03dfe47e1e71b073b4f40dc3154f2ef87b65f696e0d4f8d1c"
     }
   }
 }

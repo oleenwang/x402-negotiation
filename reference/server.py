@@ -309,6 +309,37 @@ def err(status: int, code: str, message: str, **extra) -> tuple[int, dict]:
     return status, body
 
 
+# The merchant entry this server serves. A quote id is bound to exactly this
+# tuple; redemption verifies every field of the binding, not a subset.
+BOUND_FIELDS = ("resourceUrl", "scheme", "network", "asset", "payTo", "acceptIndex")
+
+
+def served_entry() -> dict:
+    """The entry currently being served, as the six bound fields."""
+    return {
+        "resourceUrl": RESOURCE_URL,
+        "scheme": SCHEME,
+        "network": NETWORK,
+        "asset": ASSET,
+        "payTo": PAY_TO,
+        "acceptIndex": 0,
+    }
+
+
+def binding_mismatch(bound: dict, entry: dict) -> str | None:
+    """Name the first bound field that differs from the entry being served.
+
+    Returns None when the binding matches. Every field in the tuple is
+    checked: verifying only `payTo`/`asset`/`network` leaves a quote id
+    replayable against another resource or another accept entry of the same
+    merchant (README §7.4).
+    """
+    for field in BOUND_FIELDS:
+        if bound.get(field) != entry.get(field):
+            return field
+    return None
+
+
 def rate_limited(buyer: str) -> float:
     """Return 0 if allowed, else seconds to wait."""
     t = time.time()
@@ -387,7 +418,9 @@ def decide(payload: dict) -> tuple[int, dict]:
             "validUntil": now() + EXPIRES_IN,
             "binding": "requote",
             # What the quote id is bound to, so it cannot be replayed against a
-            # different resource/merchant entry (README §7.4).
+            # different resource/merchant entry (README §7.4). The binding
+            # includes the buyer: a quote id is a capability for ONE buyer, not
+            # a bearer token that anyone holding the id may redeem.
             "boundTo": {
                 "resourceUrl": payload["resourceUrl"],
                 "scheme": payload["scheme"],
@@ -395,6 +428,7 @@ def decide(payload: dict) -> tuple[int, dict]:
                 "asset": payload["asset"],
                 "payTo": payload["payTo"],
                 "acceptIndex": 0,
+                "buyer": payload["buyer"],
             },
         }
         with LOCK:
@@ -451,7 +485,16 @@ def payment_agreement_id(header: str | None) -> str | None:
         return None
 
 
-def verify_payment(header: str, expected_amount: int) -> tuple[bool, str]:
+def verify_payment(header: str, expected_amount: int) -> tuple[bool, str, str | None, str | None]:
+    """Verify an EIP-3009 authorization.
+
+    Pure: this function MUST NOT mutate any state. The nonce is recorded by the
+    caller, in the same critical section that reserves the call slot, so that a
+    nonce cannot be consumed by a request that is later refused (README §7.7).
+
+    Returns (ok, reason, signer, nonce). On success `reason` is empty and
+    `signer` is the recovered payer address.
+    """
     try:
         doc = json.loads(base64.b64decode(header))
         auth = doc["payload"]["authorization"]
@@ -459,7 +502,6 @@ def verify_payment(header: str, expected_amount: int) -> tuple[bool, str]:
         assert doc["payload"]["to"] == PAY_TO or auth["to"] == PAY_TO
         assert int(auth["value"]) == expected_amount
         assert int(auth["validBefore"]) > now()
-        assert auth["nonce"] not in USED_PAYMENT_NONCES
         msg = {
             "from": auth["from"],
             "to": auth["to"],
@@ -491,14 +533,12 @@ def verify_payment(header: str, expected_amount: int) -> tuple[bool, str]:
             signature=sig,
         )
         if signer.lower() != auth["from"].lower():
-            return False, "signer_mismatch"
-        with LOCK:
-            USED_PAYMENT_NONCES.add(auth["nonce"])
-        return True, signer
+            return False, "signer_mismatch", None, None
+        return True, "", signer, auth["nonce"]
     except AssertionError as exc:
-        return False, f"assertion_failed: {exc}"
+        return False, f"assertion_failed: {exc}", None, None
     except Exception as exc:  # noqa: BLE001 - reference code, report the reason
-        return False, f"malformed_payment: {type(exc).__name__}"
+        return False, f"malformed_payment: {type(exc).__name__}", None, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -599,11 +639,21 @@ class Handler(BaseHTTPRequestHandler):
             if agreement["validUntil"] < now():
                 return self._fresh_challenge("offer_expired", agree_id)
             # The quote id is bound to the (resource, merchant entry) it was issued
-            # for. A quote presented against different terms must be refused.
+            # for. A quote presented against different terms must be refused. Every
+            # field of the binding is checked, not just the three that identify the
+            # merchant: `resourceUrl`, `scheme` and `acceptIndex` are what stop a
+            # quote from being replayed against another resource or another accept
+            # entry of the same merchant (README §7.4).
             bound = agreement.get("boundTo") or {}
-            if (bound.get("payTo"), bound.get("asset"), bound.get("network")) != (PAY_TO, ASSET, NETWORK):
+            bad_field = binding_mismatch(bound, served_entry())
+            if bad_field:
                 return self._send(409, {"error": {"code": "quote_binding_mismatch",
-                                                  "message": "quote id was issued for different terms"}})
+                                                  "message": "quote id was issued for different terms",
+                                                  "field": bad_field}})
+            if (bound.get("buyer") or "").lower() != agreement["buyer"].lower():
+                return self._send(409, {"error": {"code": "quote_binding_mismatch",
+                                                  "message": "quote id is bound to a different buyer",
+                                                  "field": "buyer"}})
             amount = int(agreement["unitAmount"])
         else:
             amount = LIST_AMOUNT
@@ -633,32 +683,83 @@ class Handler(BaseHTTPRequestHandler):
                                                       "message": "payment-identifier reused with a different amount"}})
                 return self._send(200, prior["response"])
 
-        ok, detail = verify_payment(pay_sig, amount)
+        ok, reason, signer, nonce = verify_payment(pay_sig, amount)
         if not ok:
-            return self._send(402, {"error": {"code": "invalid_payment", "message": detail}})
+            return self._send(402, {"error": {"code": "invalid_payment", "message": reason}})
 
-        if agreement is not None:
-            with LOCK:
-                live = AGREEMENTS[agreement["agreementId"]]
-                live["callsRemaining"] = max(0, live["callsRemaining"] - 1)
-                remaining = live["callsRemaining"]
-            # Record the settled call so cumulative tier scope can account for it.
-            with LOCK:
-                SETTLED_CALLS.setdefault(agreement["buyer"].lower(), []).append((time.time(), 1))
-        else:
+        # --- atomic commit -------------------------------------------------
+        # Everything that must not happen twice happens in ONE critical
+        # section: the nonce burn, the call-slot reservation and the
+        # idempotency record. Checking them in separate critical sections
+        # lets two concurrent requests both pass the "one call left" check
+        # and both be answered 200, with one decrement silently swallowed
+        # (README §7.7).
+        with LOCK:
+            conflict = None   # (status, code, message)
+            fresh = None      # reason for a fresh 402
+            response = None
             remaining = None
-        response = {
-            "result": {"extracted": {"fields": 3, "confidence": 0.94}},
-            "paid": {"amount": str(amount), "payer": detail},
-            "settlement": "not_executed_reference_implementation",
-            "negotiation": None if remaining is None else {
-                "agreementId": agreement["agreementId"],
-                "callsRemaining": remaining,
-            },
-        }
-        if pay_id:
-            with LOCK:
-                PAYMENT_IDENTIFIERS[pay_id] = {"amount": amount, "response": response}
+
+            # Idempotency is re-checked inside the critical section: two
+            # concurrent retries of the same identifier can both miss the
+            # fast path above, and only one of them may consume a call.
+            if pay_id:
+                prior = PAYMENT_IDENTIFIERS.get(pay_id)
+                if prior is not None:
+                    if prior["amount"] != amount:
+                        conflict = (409, "payment_identifier_conflict",
+                                    "payment-identifier reused with a different amount")
+                    else:
+                        response = prior["response"]
+
+            if response is None and conflict is None:
+                if nonce in USED_PAYMENT_NONCES:
+                    conflict = (402, "invalid_payment", "nonce_already_used")
+                elif agreement is not None:
+                    live = AGREEMENTS.get(agree_id)
+                    if live is None:
+                        fresh = "unknown_agreement"
+                    elif live["callsRemaining"] <= 0:
+                        fresh = "agreement_exhausted"
+                    elif live["validUntil"] < now():
+                        fresh = "offer_expired"
+                    else:
+                        bad_field = binding_mismatch(live.get("boundTo") or {}, served_entry())
+                        if bad_field:
+                            conflict = (409, "quote_binding_mismatch",
+                                        f"quote id was issued for different terms ({bad_field})")
+                        elif signer.lower() != live["buyer"].lower():
+                            # The quote id is a capability for one buyer, not a
+                            # bearer token: whoever holds the id, the payer must
+                            # be the buyer the agreement was issued to.
+                            conflict = (409, "quote_binding_mismatch",
+                                        "quote id is bound to a different buyer")
+                        else:
+                            live["callsRemaining"] -= 1
+                            remaining = live["callsRemaining"]
+                            # Record the settled call so cumulative tier scope
+                            # can account for it.
+                            SETTLED_CALLS.setdefault(live["buyer"].lower(), []).append((time.time(), 1))
+
+            if response is None and conflict is None and fresh is None:
+                USED_PAYMENT_NONCES.add(nonce)
+                response = {
+                    "result": {"extracted": {"fields": 3, "confidence": 0.94}},
+                    "paid": {"amount": str(amount), "payer": signer},
+                    "settlement": "not_executed_reference_implementation",
+                    "negotiation": None if remaining is None else {
+                        "agreementId": agreement["agreementId"],
+                        "callsRemaining": remaining,
+                    },
+                }
+                if pay_id:
+                    PAYMENT_IDENTIFIERS[pay_id] = {"amount": amount, "response": response}
+
+        if conflict is not None:
+            status, code, message = conflict
+            return self._send(status, {"error": {"code": code, "message": message}})
+        if fresh is not None:
+            return self._fresh_challenge(fresh, agree_id)
         return self._send(200, response)
 
     def negotiate(self):
@@ -685,7 +786,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(415, {"error": {"code": "unsupported_format",
                                               "message": "jws is reserved in v0.1 and not implemented"}})
 
-        if (payload["resourceUrl"], payload["asset"], payload["payTo"]) != (RESOURCE_URL, ASSET, PAY_TO):
+        # A server may only negotiate for terms it can actually serve. The offer
+        # names a full merchant entry, so all five fields are checked: accepting
+        # an offer for a scheme/network this host does not serve would mint a
+        # quote id that can never be redeemed (README §7.4).
+        if (payload["resourceUrl"], payload["scheme"], payload["network"],
+                payload["asset"], payload["payTo"]) != (RESOURCE_URL, SCHEME, NETWORK, ASSET, PAY_TO):
             return self._send(422, {"error": {"code": "resource_not_negotiable",
                                               "message": "terms do not match a negotiable resource"}})
 

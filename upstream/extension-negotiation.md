@@ -268,7 +268,8 @@ error to proxies, retry logic and agent error handling.
     "network": "eip155:8453",
     "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
-    "acceptIndex": 0
+    "acceptIndex": 0,
+    "buyer": "0x1f2e3d4c5b6a798807162534435261708f9e0d1c"
   }
 }
 ```
@@ -276,6 +277,11 @@ error to proxies, retry logic and agent error handling.
 `agreementId` MUST be unguessable and unique (at least 128 bits). It is an opaque handle,
 not a secret, but a guessable id lets an unrelated party burn another buyer's quota.
 `binding` selects the redemption profile.
+
+`boundTo` MUST carry **all seven** fields shown above. A binding that omits a field
+cannot be verified, and a server that accepts a partial binding is claiming a protection
+it does not have. `buyer` is part of the binding for the same reason as the merchant
+entry: the quote id names both *what is being bought* and *by whom*.
 
 ### `quotedOffer`
 
@@ -359,9 +365,46 @@ A server MUST verify the entry it is about to serve matches `boundTo` and MUST r
 with `409 quote_binding_mismatch` otherwise. Without this rule a quote issued for one
 resource could be replayed against another at a price the buyer never agreed to.
 
+**Every field of the tuple MUST be compared.** A server MUST NOT verify a subset —
+checking `payTo`, `asset` and `network` but not `resourceUrl`, `scheme` or
+`acceptIndex` is not a weaker form of this rule, it is a different and insufficient
+one:
+
+- `resourceUrl` is what stops a quote for `/v1/text/extract` being redeemed against
+  `/v1/ocr` on the same host;
+- `scheme` and `network` are what stop a quote agreed for `exact`/`eip155:8453` being
+  redeemed as `upto` on another chain, where the facilitator would settle different
+  terms than the buyer priced;
+- `acceptIndex` is what stops a quote agreed against one entry of a multi-entry
+  `accepts[]` being redeemed against a sibling entry with a different payTo.
+
+A binding field that the server cannot compare MUST NOT be advertised as bound.
+
+**The comparison MUST be against the entry actually being served**, not against the
+entry the server wishes it were serving. In a server that serves several merchant
+entries, the comparison is per-entry, and the quote id selects exactly one of them.
+
 A quote id MUST also be bound to the buyer identity in the agreement. A server MUST
 reject a redemption whose paying address differs from `agreement.buyer`, unless it has
 established that the different identity is controlled by the same party.
+
+**The payer MUST be the recovered signer, not a claimed field.** The server MUST recover
+the signing address from the payment authorization and compare that address to
+`agreement.buyer`. It MUST NOT trust a `buyer` field echoed in the request body, in a
+header, or in the payment payload: those are attacker-controlled. Where a server
+supports delegated or sponsored payment — a different address paying on the buyer's
+behalf — the agreement MUST record the delegating buyer explicitly and the server MUST
+verify the delegation, not infer it from the presence of a quote id.
+
+**The buyer check MUST NOT consume the quote.** A redemption refused for a buyer
+mismatch MUST leave `callsRemaining` unchanged and MUST NOT record the payment
+authorization's nonce as used, so that the legitimate buyer can still redeem the quote
+and the refused party's authorization is not silently burned. A server that records the
+nonce before discovering the mismatch denies the legitimate buyer their own quote.
+
+**A refused redemption MUST NOT leak the difference between "wrong buyer" and "no such
+quote".** Servers SHOULD answer both with `409 quote_binding_mismatch` and SHOULD NOT
+distinguish them in the response body.
 
 ### Advisory echo in `PaymentPayload`
 
@@ -411,6 +454,47 @@ a server MUST use it as the idempotency key:
 The idempotency check MUST be evaluated **before** the payment nonce replay check,
 because a legitimate retry reuses the same authorization nonce.
 
+### Atomic settlement
+
+A server that decrements a committed call count MUST treat the decrement, the recording
+of the payment authorization's nonce as used, and the recording of the idempotency result
+as **one atomic operation**. These three facts MUST become visible together or not at
+all.
+
+The failure this prevents is specific. If the server checks `callsRemaining > 0` under a
+lock, releases it, verifies the signature, and only then re-acquires the lock to
+decrement, then two concurrent redemptions of the *last* remaining call can both pass
+the check, both be answered `200`, and one decrement is lost. The buyer receives two
+settled results for one committed call, and the server has silently over-promised
+capacity.
+
+The same window exists between the idempotency lookup and the idempotency write: two
+concurrent retries of the same `payment-identifier` can both miss the record and both
+consume a call.
+
+Therefore:
+
+- the remaining-call check, the decrement, the nonce reservation and the idempotency
+  record MUST be committed in a single critical section;
+- the payment signature MUST be verified **before** that critical section is entered, so
+  that no lock is held across expensive work — but the nonce MUST NOT be recorded as
+  used until that section commits it;
+- a server MAY hold a reservation across an external facilitator call rather than
+  committing immediately, in which case the reservation MUST be released if the
+  settlement fails, and the release MUST be atomic with the failure;
+- the response returned to a retried request MUST be the original response, including
+  the original `callsRemaining`, and MUST NOT consume an additional call.
+
+A server that cannot make this atomic MUST NOT expose a committed call count. The
+guarantee is the point of the extension: a committed call count that a concurrent
+redemption can overrun is worse than no commitment at all, because the buyer has
+priced against it.
+
+**Nonces MUST be reserved, not burned.** Verification alone has no side effect. A server
+that records the nonce as used during signature verification denies a legitimate retry
+that reuses the same authorization, and — because the idempotency check must run before
+the nonce replay check — breaks the retry contract above.
+
 ---
 
 ## State machine
@@ -449,10 +533,10 @@ Protocol errors (request itself is invalid or abusive) use `4xx`:
 | `400` | `offer_expired` | `expiresAt <= now`, or beyond the allowed window. |
 | `401` | `bad_signature` | Signature does not recover to `payload.buyer`. |
 | `409` | `duplicate_nonce` | `(buyer, nonce)` already seen. |
-| `409` | `quote_binding_mismatch` | Quote id issued for different terms, or header and payload echo disagree. |
+| `409` | `quote_binding_mismatch` | Quote id issued for different terms, bound to a different buyer, or header and payload echo disagree. |
 | `409` | `payment_identifier_conflict` | A `payment-identifier` was reused with a different amount. |
 | `415` | `unsupported_format` | `format` not in `info.formats`. |
-| `422` | `resource_not_negotiable` | The offer's `(resourceUrl, asset, payTo)` does not match a negotiable resource. |
+| `422` | `resource_not_negotiable` | The offer's `(resourceUrl, scheme, network, asset, payTo)` does not match a negotiable resource the server serves. |
 | `429` | `rate_limited` | Per-buyer or per-IP budget exceeded. MUST include `Retry-After`. |
 | `503` | `negotiation_unavailable` | Server temporarily not accepting offers. |
 

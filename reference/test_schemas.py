@@ -164,6 +164,7 @@ def main() -> int:
                 "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
                 "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
                 "acceptIndex": 0,
+                "buyer": "0x1f2e3d4c5b6a798807162534435261708f9e0d1c",
             },
         },
         "quotedOffer": quoted,

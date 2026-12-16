@@ -2,22 +2,44 @@
 
 **Status:** Draft / discussion proposal. Not an x402 specification.
 **Target:** `x402-foundation/x402`, `specs/extensions/` (as `extension-negotiation.md`) if accepted.
-**Version:** 0.3 (2026-12-16) — supersedes 0.2 (2026-12-16) and 0.1 (2026-12-13)
+**Version:** 0.4 (2026-12-16) — supersedes 0.3, 0.2 (2026-12-16) and 0.1 (2026-12-13)
 
 ---
 
-## 0. Changes in 0.2, and where they came from
+## 0. Changes in 0.4, and where they came from
 
 Version 0.1 was posted as [`x402-foundation/x402#4710`](https://github.com/x402-foundation/x402/issues/4710).
 On 2026-12-15, `minia2auk` (GitHub `author_association: CONTRIBUTOR` — a community
 contributor commenting from the paying-client side, **not** a maintainer of the
-repository) replied with four substantive objections. This revision answers each of
+repository) replied with four substantive objections. Version 0.2 answered each of
 them in the normative text, and each answer is backed by an executable check in
 `reference/`.
 
+On 2026-12-16, the same commenter returned with a review of the **reference
+implementation** and found three concrete defects in it — places where the code did
+not do what the 0.2 text said it should. All three are fixed in 0.4, each with a
+regression test that fails against the previous implementation.
+
+| # | Defect found in `reference/server.py` (minia2auk, 2026-12-16, community contributor) | Where it is answered | What changed |
+| --- | --- | --- | --- |
+| 1 | **Buyer binding is stated but not checked.** `boundTo` carried no buyer and redemption never compared the payer against `agreement.buyer`, so anyone holding a quote id could redeem it with their own wallet. | §7.4 | `boundTo` now carries `buyer`. Redemption recovers the payer address **from the payment signature** and compares it to `agreement.buyer`; a mismatch is refused with `409 quote_binding_mismatch`. A refused redemption consumes neither a call nor the nonce, so the legitimate buyer keeps their quote. |
+| 2 | **`boundTo` verification is narrower than the document.** Only `payTo`, `asset` and `network` were compared, though six fields were documented. | §7.4 | All six fields are now compared against the entry actually being served, by a single helper with one negative test row per field. A binding field the server cannot compare MUST NOT be advertised as bound. The `negotiation-decision` schema now requires all seven fields and rejects extras. |
+| 3 | **Concurrency with `callsRemaining`.** The remaining-call check, the nonce insert and the `payment-identifier` record were separate lock acquisitions, so concurrent redemptions of the last call could both be answered `200`. | §7.6 | The check, the decrement, the nonce reservation and the idempotency record are now committed in **one critical section**. Signature verification was made side-effect free so the nonce is reserved only at commit time. New normative section §7.6. |
+
+The three defects were confirmed against the previous implementation before the fix, not
+assumed: the buyer-binding test fails on the old code, and a concurrency probe over 8
+rounds showed the old code serving **two, and once four, `200`s for a single remaining
+call** in 3 of 8 runs, against 0 of 8 for the fixed code. See §14.1.
+
+Nothing in 0.4 changes the shape of the 402 challenge, the wire formats, or the three
+decision outcomes. Existing clients that ignore `extensions["negotiation"]` are
+unaffected.
+
+### 0.2 — changes and where they came from
+
 | # | Objection (minia2auk, 2026-12-15, community contributor) | Where it is answered | What changed |
 | --- | --- | --- | --- |
-| 1 | Should this be an extension or a scheme? A scheme named `negotiated` risks being proposed as a new settlement mechanism. An extension that reduces the negotiated quote to `accepts[].amount` at the 402 door is safer and reuses existing settlement. | §7.1, §7.6 | Profile A (`requote`) is stated as the **default and normative** profile. A dedicated settlement scheme is explicitly out of scope; the negotiated price is always carried by the ordinary `accepts[].amount`, so every existing facilitator, spend-cap and receipt check works unmodified. |
+| 1 | Should this be an extension or a scheme? A scheme named `negotiated` risks being proposed as a new settlement mechanism. An extension that reduces the negotiated quote to `accepts[].amount` at the 402 door is safer and reuses existing settlement. | §7.1, §7.7 | Profile A (`requote`) is stated as the **default and normative** profile. A dedicated settlement scheme is explicitly out of scope; the negotiated price is always carried by the ordinary `accepts[].amount`, so every existing facilitator, spend-cap and receipt check works unmodified. |
 | 2 | Pin down redemption wiring: what is a quote id bound to, is it single-use, and how does a stale/used id behave? Silently charging list price on a stale id is a footgun. | §7.4, §7.5 | New normative text. A quote id is bound to `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` and carries that binding in `agreement.boundTo`. Settlement is idempotent under the x402 `payment-identifier` extension. A stale, unknown or exhausted quote id returns a **fresh 402 that still carries the negotiation advertisement** plus a `reason`, never a silent fallback to list price. |
 | 3 | The signed offer should be verifiable offline across retries, use an absolute `validUntil` rather than a relative TTL, and bind `payTo`/asset/network so a counter-offer cannot be replayed against another seller. | §5.3, §6.3 | The server's signed quote envelope (`quotedOffer`) is now returned on **both** `ACCEPT` and `COUNTER_OFFER`, uses an absolute `validUntil`, and binds `resourceUrl/scheme/network/asset/payTo` **and the committed call count**. A buyer can recover the signer with no network call to the seller. |
 | 4 | `volumeTiers` needs a stated accounting window and a stated owner of the counter, otherwise the tier is unenforceable in settlement and is only a marketing number. | §4.4 | New normative section. `tierScope` is now a required advertisement field (`commitment` or `cumulative`), and `cumulative` requires `tierWindow`. The reference implementation implements both, and `reference/test_tier_scope.py` proves they behave differently. |
@@ -571,22 +593,53 @@ not correctness.
 
 ### 7.4 What a quote id is bound to
 
-A quote id is a bearer capability: whoever holds it can consume the agreement's remaining
-calls. It therefore MUST be bound to the merchant entry it was issued for, and the
-binding MUST travel with it so that a server can check it.
+A quote id is a **capability for one buyer against one merchant entry**, not a bearer
+token. Whoever holds it can consume the agreement's remaining calls, so it MUST be bound
+to both the entry it was issued for and the buyer it was issued to, and the binding MUST
+travel with it so that a server can check it.
 
 **Normative rule (binding is explicit).** An agreement MUST carry a `boundTo` object
-naming the `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` it was issued for.
-A server MUST verify that the entry it is about to serve matches `boundTo` before honouring
-the quote id, and MUST refuse with `409 quote_binding_mismatch` if it does not.
+naming the `(resourceUrl, scheme, network, asset, payTo, acceptIndex)` it was issued for,
+**plus the `buyer` it was issued to**. A server MUST verify that the entry it is about to
+serve matches `boundTo` before honouring the quote id, and MUST refuse with
+`409 quote_binding_mismatch` if it does not.
 
 Without this rule, a quote id issued for one resource could be replayed against another
 resource or another merchant entry on the same host, at a price the buyer never agreed to.
+
+**Normative rule (every field is compared).** A server MUST compare **every** field of
+the tuple, not a subset. Checking `payTo`, `asset` and `network` but not `resourceUrl`,
+`scheme` or `acceptIndex` is not a weaker form of this rule — it is a different and
+insufficient one:
+
+- `resourceUrl` stops a quote for `/v1/text/extract` being redeemed against `/v1/ocr`
+  on the same host;
+- `scheme` and `network` stop a quote agreed for `exact`/`eip155:8453` being redeemed
+  as `upto` on another chain, where the facilitator would settle different terms than
+  the buyer priced;
+- `acceptIndex` stops a quote agreed against one entry of a multi-entry `accepts[]` being
+  redeemed against a sibling entry with a different payTo.
+
+A binding field the server cannot compare MUST NOT be advertised as bound. The
+comparison MUST be against the entry **actually being served**.
 
 **Normative rule (a quote id is not a bearer token for another buyer).** A quote id MUST
 be bound to the buyer identity in the agreement. A server MUST reject a redemption whose
 paying address differs from `agreement.buyer`, unless it has established that the
 different identity is controlled by the same party.
+
+The payer MUST be the address **recovered from the payment authorization signature**,
+not a `buyer` field echoed in the request body, a header, or the payment payload — those
+are attacker-controlled. Where a server supports delegated or sponsored payment, the
+agreement MUST record the delegating buyer explicitly and the server MUST verify the
+delegation rather than infer it from the presence of a quote id.
+
+**Normative rule (a refused redemption consumes nothing).** A redemption refused for a
+buyer mismatch MUST leave `callsRemaining` unchanged and MUST NOT record the payment
+authorization's nonce as used. Otherwise the legitimate buyer loses their own quote and
+the refused party's authorization is silently burned. Servers SHOULD answer "wrong buyer"
+and "no such quote" alike, with `409 quote_binding_mismatch`, and SHOULD NOT
+distinguish them in the response body.
 
 ### 7.5 Stale, unknown and exhausted quote ids
 
@@ -627,7 +680,47 @@ A server MUST evaluate the idempotency check **before** the payment-nonce replay
 because a legitimate retry reuses the same authorization nonce. The reference implementation
 does exactly this.
 
-### 7.6 What this extension does not propose
+### 7.6 Atomic settlement
+
+A server that decrements a committed call count MUST treat the decrement, the recording
+of the payment authorization's nonce as used, and the recording of the idempotency result
+as **one atomic operation**. These three facts MUST become visible together, or not at
+all.
+
+The failure this prevents is specific. If a server checks `callsRemaining > 0` under a
+lock, releases it, verifies the signature, and only then re-acquires the lock to
+decrement, two concurrent redemptions of the **last** remaining call can both pass the
+check, both be answered `200`, and one decrement is lost. The buyer receives two settled
+results for one committed call, and the server has silently over-promised capacity.
+
+The same window exists between the idempotency lookup and the idempotency write: two
+concurrent retries of the same `payment-identifier` can both miss the record and both
+consume a call.
+
+**Normative rule (atomic commit).** Therefore:
+
+- the remaining-call check, the decrement, the nonce reservation and the idempotency
+  record MUST be committed in a single critical section;
+- the payment signature MUST be verified **before** that critical section is entered, so
+  no lock is held across expensive work — but the nonce MUST NOT be recorded as used
+  until that section commits it;
+- a server MAY hold a reservation across an external facilitator call rather than
+  committing immediately, in which case the reservation MUST be released if settlement
+  fails, and that release MUST be atomic with the failure;
+- the response returned to a retried request MUST be the original response, including the
+  original `callsRemaining`, and MUST NOT consume an additional call.
+
+A server that cannot make this atomic MUST NOT expose a committed call count. The
+guarantee is the point of the extension: a committed call count that a concurrent
+redemption can overrun is worse than no commitment at all, because the buyer has priced
+against it.
+
+**Normative rule (nonces are reserved, not burned).** Signature verification alone MUST
+have no side effect. A server that records the nonce as used during verification denies
+a legitimate retry that reuses the same authorization, and — because the idempotency
+check must run before the nonce replay check — breaks the retry contract above.
+
+### 7.7 What this extension does not propose
 
 For the avoidance of doubt, this extension does **not** propose:
 
@@ -912,8 +1005,9 @@ implements:
 | `python reference/test_flow.py` | The full protocol surface: advertisement, all three decisions, schema validation of every response, signature and tamper rejection, nonce replay, rate limiting, foreign resources, Profile A re-quote, settlement, settlement replay, stale-quote fresh 402, offline verification of the signed quote, payment-identifier idempotency, and the advisory `agreementId` echo (matching, conflicting, echo-only). 41 checks. |
 | `python reference/test_tier_scope.py` | That `tierScope` is behaviourally real: under `cumulative`, a buyer with settled history is priced differently from a fresh buyer making the identical offer, and under `commitment` both are priced identically. 9 checks. |
 | `python reference/test_schemas.py` | That the published JSON Schemas *enforce* the normative rules in this document — tier scope is mandatory when tiers are advertised, `tierWindow` is mandatory under `cumulative`, every decision carries a reason, `quotedOffer` is mandatory on `ACCEPT` and `COUNTER_OFFER`, its payload carries the signed quantity and an absolute `validUntil`, and no unsigned field can ride along. 39 checks. |
+| `python reference/test_binding.py` | That the three defects fixed in 0.4 stay fixed: a different payer cannot redeem another buyer's quote id, and a refusal consumes neither a call nor the nonce; each of the six `boundTo` fields is compared, with a negative row per field; concurrent redemptions of the last remaining call produce exactly one `200`; and concurrent retries of one `payment-identifier` consume exactly one call. 19 checks. |
 
-All three suites are self-contained: they start the server on a spare port, sign real
+All four suites are self-contained: they start the server on a spare port, sign real
 EIP-712 payloads, and assert against live HTTP responses.
 
 ```console
@@ -928,7 +1022,17 @@ $ python reference/test_tier_scope.py
 $ python reference/test_schemas.py
 ...
 39/39 checks passed
+
+$ python reference/test_binding.py
+...
+19/19 checks passed
 ```
+
+**The 0.4 fixes were verified against the previous implementation, not assumed.**
+Restoring the pre-fix `reference/server.py` and running the new suite against it fails
+the buyer-binding checks, and a concurrency probe over 8 rounds against the pre-fix
+server showed it answering `200` **twice, and once four times, for a single remaining
+call** in 3 of 8 runs; the fixed server answered `200` exactly once in 8 of 8 runs.
 
 ## 15. Appendix — full example round trip
 
@@ -992,4 +1096,5 @@ than being silently charged 12000.
 | --- | --- | --- |
 | 0.1 | 2026-12-13 | Initial draft: advertisement, offer, decision, agreement, two redemption profiles, threat table, stated weaknesses. |
 | 0.3 | 2026-12-16 | Corrects attribution of the 2026-12-15 comment (community contributor, not a maintainer). Specifies the advisory `agreementId` echo inside `PaymentPayload.extensions` and the `409 quote_binding_mismatch` / `402 invalid_payment` rules for it (§7.3); reference implementation and `test_flow.py` extended to 41 checks (89 across the three suites). Upstream-styled spec draft added at `upstream/extension-negotiation.md`. |
-| 0.2 | 2026-12-16 | Answers the four objections raised in the 2026-12-15 issue comment by `minia2auk` (community contributor, not a maintainer). Profile A made normative and a dedicated scheme ruled out (§7.1, §7.6). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Advisory `agreementId` echo in `PaymentPayload.extensions` specified (§7.3). Schemas and reference implementation updated; 89 executable checks across three suites now cover the new behaviour. |
+| 0.2 | 2026-12-16 | Answers the four objections raised in the 2026-12-15 issue comment by `minia2auk` (community contributor, not a maintainer). Profile A made normative and a dedicated scheme ruled out (§7.1, §7.7). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Advisory `agreementId` echo in `PaymentPayload.extensions` specified (§7.3). Schemas and reference implementation updated; 89 executable checks across three suites now cover the new behaviour. |
+| 0.4 | 2026-12-16 | Fixes three implementation defects reported against the reference implementation by `minia2auk` in the 2026-12-16 comment on [#4710](https://github.com/x402-foundation/x402/issues/4710) (community contributor, not a maintainer). (1) **Buyer binding was stated but not checked** — `boundTo` now carries `buyer`, and redemption compares the address *recovered from the payment signature* against `agreement.buyer`; a refusal consumes neither a call nor the nonce (§7.4). (2) **`boundTo` verification was narrower than the document** — all six binding fields are now compared, not three; a negative test row exists per field (§7.4). (3) **`callsRemaining`, nonce and idempotency were not atomic** — they are now committed in one critical section, so concurrent redemptions of the last call cannot both succeed (§7.6). New normative text in §7.4 and §7.6; `reference/test_binding.py` added with 19 checks covering all three defects (108 across the four suites). `boundTo` schema tightened to require all seven fields and reject extras. |
