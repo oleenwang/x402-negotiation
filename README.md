@@ -1050,7 +1050,8 @@ implements:
 - quote-id binding (`boundTo`) with `409 quote_binding_mismatch` on mismatch;
 - fresh-402 handling for stale, unknown and exhausted quote ids, carrying `info.reason`;
 - settlement idempotency keyed on the x402 `payment-identifier`, evaluated **before** the
-  nonce replay check;
+  nonce replay check, with the record **bound to its payer** so that a cached result is
+  returned only to the payer that produced it (§7.5);
 - a signed `quotedOffer` on both `ACCEPT` and `COUNTER_OFFER`, verifiable offline via
   `verify_server_offer()`;
 - both tier accounting scopes (`commitment`, `cumulative`), selectable with
@@ -1102,6 +1103,28 @@ Restoring the pre-fix `reference/server.py` and running the new suite against it
 the buyer-binding checks, and a concurrency probe over 8 rounds against the pre-fix
 server showed it answering `200` **twice, and once four times, for a single remaining
 call** in 3 of 8 runs; the fixed server answered `200` exactly once in 8 of 8 runs.
+
+### 14.2 Running the reference server
+
+The reference server is a plain `http.server` application with no external dependencies beyond
+`eth-account`. To run it locally:
+
+```bash
+python reference/server.py --host 127.0.0.1 --port 8767
+```
+
+`deploy/x402-negotiation-ref.service` is a ready-made systemd unit that runs it on
+`127.0.0.1:8767`. `deploy/make_signed.py` and `deploy/make_payment.py` produce the signed
+offer and payment bodies used to drive it with plain `curl`:
+
+```bash
+python deploy/make_signed.py --out /tmp/neg
+python deploy/make_payment.py --keys /tmp/neg --amount 9000 --out /tmp/neg/pay.txt
+curl -s -X POST http://127.0.0.1:8767/v1/negotiate \
+  -H 'Content-Type: application/json' --data @/tmp/neg/offer_a.json
+```
+
+Both helpers write to the directory you name and never print key material to stdout.
 
 ## 15. Appendix — full example round trip
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=x402 negotiation extension — reference server (loopback only, isolated unit)
+Documentation=https://github.com/oleenwang/x402-negotiation
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/growth/x402-negotiation
+ExecStart=/root/growth/x402-negotiation/.venv/bin/python reference/server.py --host 127.0.0.1 --port 8767
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
