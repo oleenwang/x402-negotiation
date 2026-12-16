@@ -2,7 +2,7 @@
 
 **Status:** Draft / discussion proposal. Not an x402 specification.
 **Target:** `x402-foundation/x402`, `specs/extensions/` (as `extension-negotiation.md`) if accepted.
-**Version:** 0.5 (2026-12-16) — supersedes 0.4, 0.3, 0.2 (2026-12-16) and 0.1 (2026-12-13)
+**Version:** 0.6 (2026-12-16) — supersedes 0.5, 0.4, 0.3, 0.2 (2026-12-16) and 0.1 (2026-12-13)
 
 ---
 
@@ -1188,6 +1188,7 @@ than being silently charged 12000.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.6 | 2026-12-16 | Adds §17, a table of the venues where the proposal is under discussion, including the Technical Steering Committee agenda topic ([tsc#23](https://github.com/x402-foundation/tsc/issues/23)). No wire format, normative rule or behaviour changed. |
 | 0.1 | 2026-12-13 | Initial draft: advertisement, offer, decision, agreement, two redemption profiles, threat table, stated weaknesses. |
 | 0.3 | 2026-12-16 | Corrects attribution of the 2026-12-15 comment (community contributor, not a maintainer). Specifies the advisory `agreementId` echo inside `PaymentPayload.extensions` and the `409 quote_binding_mismatch` / `402 invalid_payment` rules for it (§7.3); reference implementation and `test_flow.py` extended to 41 checks (89 across the three suites). Upstream-styled spec draft added at `upstream/extension-negotiation.md`. |
 | 0.2 | 2026-12-16 | Answers the four objections raised in the 2026-12-15 issue comment by `minia2auk` (community contributor, not a maintainer). Profile A made normative and a dedicated scheme ruled out (§7.1, §7.7). Quote-id binding, stale-quote fresh-402 and settlement idempotency added (§7.4, §7.5). Signed quote on both `ACCEPT` and `COUNTER_OFFER`, absolute `validUntil`, quantity bound into the signature (§6.3). Tier accounting scope, window and counter ownership specified and implemented (§4.4). Advisory `agreementId` echo in `PaymentPayload.extensions` specified (§7.3). Schemas and reference implementation updated; 89 executable checks across three suites now cover the new behaviour. |
@@ -1197,7 +1198,26 @@ than being silently charged 12000.
 
 ---
 
-## 17. License
+## 17. Where this is being discussed
+
+This is a proposal, so the discussion is the deliverable. Every venue below is live and
+linked; none of them is a vanity mirror.
+
+| Venue | What it is | Link |
+| --- | --- | --- |
+| Upstream feature issue | The proposal itself, with the design questions, and the review thread that produced versions 0.2, 0.4 and 0.5 | [#4710](https://github.com/x402-foundation/x402/issues/4710) |
+| Upstream PR | Adds this document as `specs/extensions/extension-negotiation.md`, so the change is visible as a diff against the spec tree | [#4749](https://github.com/x402-foundation/x402/pull/4749) |
+| Technical Steering Committee | Agenda topic: the four open design questions (§11.3) put to the TSC | [tsc#23](https://github.com/x402-foundation/tsc/issues/23) |
+| A2A x402 extension | The same idea in the agent-to-agent context, where a buyer is an agent rather than a client | [a2a-x402#253](https://github.com/google-agentic-commerce/a2a-x402/issues/253) |
+| This repository | The full draft, the schemas, the reference implementation and its executable checks | `oleenwang/x402-negotiation` |
+
+**If you are a maintainer and want to close this out**: the questions in §11.3 are the ones
+that need answers. A short answer to any one of them, in the issue, is more useful than a
+merge, and closing the issue with "not planned" is a perfectly good outcome for a proposal.
+
+---
+
+## 18. License
 
 This proposal and its reference implementation are released under the Apache License 2.0
 (see [`LICENSE`](LICENSE)), matching the license of the `x402-foundation/x402` repository it
