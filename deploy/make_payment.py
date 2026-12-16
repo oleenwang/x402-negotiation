@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Build a base64 PAYMENT-SIGNATURE for an existing negotiation agreement.
 
-Reads the buyer key + agreement id + unit amount and writes the payment header
+Reads the buyer key + unit amount and writes the payment header
 value to a file, so the settlement call can be made with plain curl.
 
-  python deploy/make_payment.py --keys <dir> --agreement <id> --amount <atomic> --out <file>
+  python deploy/make_payment.py --keys <dir> --amount <atomic> --out <file>
+
+The agreement id is NOT an argument here: it travels in the `X402-Negotiation-Id`
+header of the settlement call, not inside the payment authorization.
 """
 from __future__ import annotations
 

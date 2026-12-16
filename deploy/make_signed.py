@@ -67,6 +67,8 @@ def offer_body(account, calls: int, unit: str, ttl: int = 300) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--accept-unit", default="9000",
+                    help="unit price for the accept-at-tier offer (default 9000)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -78,6 +80,11 @@ def main() -> int:
 
     (out / "offer_a.json").write_text(json.dumps(offer_body(a, 5000, "8000")))
     (out / "offer_b.json").write_text(json.dumps(offer_body(b, 5000, "8000")))
+    # An offer that asks for the tier price itself, so the server answers ACCEPT.
+    # The unit price and the expiry must match what the server currently advertises
+    # in extensions.negotiation.info.volumeTiers, otherwise the server counters.
+    (out / "offer_a_accept.json").write_text(
+        json.dumps(offer_body(a, 5000, args.accept_unit)))
     print("buyer A", a.address)
     print("buyer B", b.address)
     print("wrote", out)
